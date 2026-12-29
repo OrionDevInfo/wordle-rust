@@ -1,8 +1,11 @@
 # Wordle
 
 Infinite Wordle in Rust (WebAssembly). Same rules as the original NYT game —
-5 letters, 6 guesses, green/yellow/gray with correct duplicate-letter scoring —
-but endless: after each game, hit **New game** for a fresh word.
+6 guesses, green/yellow/gray with correct duplicate-letter scoring — but
+endless: after each game, hit **New game** for a fresh word. Pick 5-, 6- or
+7-letter words from the selector in the header; toggle "Words left" to see how
+many answers fit your clues; the status bar tracks session win streak, average
+and best guesses.
 
 Play: https://oriondevinfo.github.io/wordle-rust/
 
@@ -21,7 +24,7 @@ Deploys automatically to GitHub Pages on push to `main`.
 ## Layout
 
 - `src/game.rs` — evaluation + game state (pure Rust, unit-tested)
-- `src/words.rs` — embedded answer/guess word lists (`data/`)
+- `src/words.rs` — embedded 5/6/7-letter answer and guess word lists (`data/`)
 - `src/ui.rs` — wasm DOM/keyboard layer
 - `index.html`, `styles.css` — page shell and NYT-style theme
 - `docs/superpowers/` — design doc and implementation plan

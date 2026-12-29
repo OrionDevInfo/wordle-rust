@@ -7,7 +7,14 @@
 <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-<header class="header"><h1>Wordle</h1></header>
+<header class="header">
+  <h1>Wordle</h1>
+  <div class="modes" id="modes" role="group" aria-label="Word length">
+    <button class="mode active" type="button" data-len="5" aria-pressed="true">5</button>
+    <button class="mode" type="button" data-len="6" aria-pressed="false">6</button>
+    <button class="mode" type="button" data-len="7" aria-pressed="false">7</button>
+  </div>
+</header>
 <main class="main">
   <div class="status-bar">
     <span id="streak" class="pill">Streak: 0</span>

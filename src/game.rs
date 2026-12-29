@@ -21,17 +21,18 @@ pub enum SubmitError {
     GameOver,
 }
 
-pub fn evaluate(guess: &str, answer: &str) -> [Mark; 5] {
+pub fn evaluate(guess: &str, answer: &str) -> Vec<Mark> {
     let guess: Vec<char> = guess.chars().collect();
     let mut answer: Vec<Option<char>> = answer.chars().map(Some).collect();
-    let mut marks = [Mark::Absent; 5];
-    for i in 0..5 {
+    let n = guess.len().min(answer.len());
+    let mut marks = vec![Mark::Absent; n];
+    for i in 0..n {
         if guess[i] == answer[i].unwrap() {
             marks[i] = Mark::Correct;
             answer[i] = None;
         }
     }
-    for i in 0..5 {
+    for i in 0..n {
         if marks[i] == Mark::Correct {
             continue;
         }
@@ -43,9 +44,9 @@ pub fn evaluate(guess: &str, answer: &str) -> [Mark; 5] {
     marks
 }
 
-/// Number of answers still consistent with every guess made so far.
-pub fn possible_count(guesses: &[(String, [Mark; 5])]) -> usize {
-    words::answers()
+/// Number of answers of `word_len` letters still consistent with every guess made so far.
+pub fn possible_count(guesses: &[(String, Vec<Mark>)], word_len: usize) -> usize {
+    words::answers(word_len)
         .iter()
         .filter(|&&answer| {
             guesses
@@ -86,7 +87,7 @@ impl Session {
 
 pub struct Game {
     answer: String,
-    guesses: Vec<(String, [Mark; 5])>,
+    guesses: Vec<(String, Vec<Mark>)>,
     input: String,
     status: Status,
 }
@@ -105,7 +106,11 @@ impl Game {
         &self.answer
     }
 
-    pub fn guesses(&self) -> &[(String, [Mark; 5])] {
+    pub fn word_len(&self) -> usize {
+        self.answer.len()
+    }
+
+    pub fn guesses(&self) -> &[(String, Vec<Mark>)] {
         &self.guesses
     }
 
@@ -119,7 +124,10 @@ impl Game {
 
     pub fn type_letter(&mut self, c: char) {
         let c = c.to_ascii_lowercase();
-        if self.status == Status::Playing && self.input.len() < 5 && c.is_ascii_lowercase() {
+        if self.status == Status::Playing
+            && self.input.len() < self.word_len()
+            && c.is_ascii_lowercase()
+        {
             self.input.push(c);
         }
     }
@@ -134,16 +142,17 @@ impl Game {
         if self.status != Status::Playing {
             return Err(SubmitError::GameOver);
         }
-        if self.input.len() != 5 {
+        let len = self.word_len();
+        if self.input.len() != len {
             return Err(SubmitError::NotEnough);
         }
-        if !words::is_valid_guess(&self.input) {
+        if !words::is_valid_guess(&self.input, len) {
             return Err(SubmitError::NotAWord);
         }
         let marks = evaluate(&self.input, &self.answer);
         let guess = std::mem::take(&mut self.input);
-        self.guesses.push((guess, marks));
-        if marks == [Mark::Correct; 5] {
+        self.guesses.push((guess, marks.clone()));
+        if marks.iter().all(|&m| m == Mark::Correct) {
             self.status = Status::Won;
         } else if self.guesses.len() == 6 {
             self.status = Status::Lost;
@@ -162,7 +171,7 @@ mod tests {
 
     #[test]
     fn exact_match_all_correct() {
-        assert_eq!(evaluate("crate", "crate"), [Mark::Correct; 5]);
+        assert_eq!(evaluate("crate", "crate"), vec![Mark::Correct; 5]);
     }
 
     #[test]
@@ -192,6 +201,35 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_handles_six_and_seven_letters() {
+        assert_eq!(evaluate("planet", "planet"), vec![Mark::Correct; 6]);
+        assert_eq!(
+            evaluate("planets", "planetx"),
+            vec![
+                Mark::Correct,
+                Mark::Correct,
+                Mark::Correct,
+                Mark::Correct,
+                Mark::Correct,
+                Mark::Correct,
+                Mark::Absent
+            ]
+        );
+        assert_eq!(evaluate("planets", "planets"), vec![Mark::Correct; 7]);
+        assert_eq!(
+            evaluate("banana", "panada"),
+            vec![
+                Mark::Absent,  // b
+                Mark::Correct, // a
+                Mark::Correct, // n
+                Mark::Correct, // a
+                Mark::Absent,  // n
+                Mark::Correct, // a
+            ]
+        );
+    }
+
+    #[test]
     fn game_rejects_bad_guesses_without_using_rows() {
         let mut g = Game::new("crate");
         assert_eq!(g.submit(), Err(SubmitError::NotEnough));
@@ -206,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_caps_at_five_and_ignores_non_letters() {
+    fn typing_caps_at_word_length_and_ignores_non_letters() {
         let mut g = Game::new("crate");
         for c in "crate!1é".chars() {
             g.type_letter(c);
@@ -218,6 +256,22 @@ mod tests {
             g.backspace();
         }
         assert_eq!(g.input(), "");
+
+        let mut g = Game::new("planet");
+        for c in "planets".chars() {
+            g.type_letter(c);
+        }
+        assert_eq!(g.input(), "planet");
+        assert_eq!(g.submit(), Ok(()));
+        assert_eq!(g.status(), Status::Won);
+
+        let mut g = Game::new("crystal");
+        for c in "crystals".chars() {
+            g.type_letter(c);
+        }
+        assert_eq!(g.input(), "crystal");
+        assert_eq!(g.submit(), Ok(()));
+        assert_eq!(g.status(), Status::Won);
     }
 
     #[test]
@@ -252,24 +306,30 @@ mod tests {
 
     #[test]
     fn possible_count_filters_answers() {
-        assert_eq!(possible_count(&[]), words::answers().len());
+        assert_eq!(possible_count(&[], 5), words::answers(5).len());
 
         // The real answer always survives filtering, and clues narrow the list.
         let answer = "crate";
-        let mut guesses: Vec<(String, [Mark; 5])> = Vec::new();
+        let mut guesses: Vec<(String, Vec<Mark>)> = Vec::new();
         for guess in ["slump", "brick", "ghost"] {
             guesses.push((guess.to_string(), evaluate(guess, answer)));
         }
-        let narrowed = possible_count(&guesses);
-        assert!(narrowed >= 1 && narrowed < words::answers().len());
+        let narrowed = possible_count(&guesses, 5);
+        assert!(narrowed >= 1 && narrowed < words::answers(5).len());
 
         // All green for a word leaves exactly that word.
-        guesses.push(("crate".to_string(), [Mark::Correct; 5]));
-        assert_eq!(possible_count(&guesses), 1);
+        guesses.push(("crate".to_string(), vec![Mark::Correct; 5]));
+        assert_eq!(possible_count(&guesses, 5), 1);
 
         // Contradictory clues leave none.
-        guesses.push(("crate".to_string(), [Mark::Absent; 5]));
-        assert_eq!(possible_count(&guesses), 0);
+        guesses.push(("crate".to_string(), vec![Mark::Absent; 5]));
+        assert_eq!(possible_count(&guesses, 5), 0);
+
+        // Six- and seven-letter dictionaries filter independently.
+        assert_eq!(possible_count(&[], 6), words::answers(6).len());
+        assert_eq!(possible_count(&[], 7), words::answers(7).len());
+        let guesses6 = vec![("planet".to_string(), evaluate("planet", "planet"))];
+        assert_eq!(possible_count(&guesses6, 6), 1);
     }
 
     #[test]

@@ -12,7 +12,6 @@
   --text: #1a1a1b;
   --muted: #6b7075;
   --header: 52px;
-  --tile: min(62px, 16vw, calc((100dvh - 320px) / 6));
   --key-h: min(56px, 6.5vh);
 }
 
@@ -32,6 +31,7 @@ html, body {
 button { font-family: inherit; }
 
 .header {
+  position: relative;
   height: var(--header);
   display: flex;
   align-items: center;
@@ -47,6 +47,40 @@ button { font-family: inherit; }
   font-weight: 700;
   font-size: min(30px, 7vw);
   letter-spacing: 1px;
+}
+
+.modes {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: #e9ecef;
+}
+
+.mode {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s, color 0.15s;
+}
+
+.mode:hover { color: var(--text); }
+.mode.active {
+  background: var(--green);
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.2);
 }
 
 .main {
@@ -103,6 +137,8 @@ button:focus-visible {
 }
 
 .board {
+  --cols: 5;
+  --tile: min(62px, calc((100vw - 40px) / var(--cols)), calc((100dvh - 320px) / 6));
   display: grid;
   grid-template-rows: repeat(6, 1fr);
   gap: 5px;
@@ -111,7 +147,7 @@ button:focus-visible {
 
 .row {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(var(--cols), 1fr);
   gap: 5px;
 }
 
@@ -134,6 +170,7 @@ button:focus-visible {
   transition: border-color 0.1s;
 }
 
+.tile.off { display: none; }
 .tile.filled { animation: pop 0.12s ease; border-color: var(--border-strong); }
 .tile.correct { background: var(--green); border-color: var(--green); color: #fff; }
 .tile.present { background: var(--yellow); border-color: var(--yellow); color: #fff; }
@@ -263,10 +300,12 @@ button:focus-visible {
 /* Phones held sideways: board and keyboard side by side. */
 @media (orientation: landscape) and (max-height: 500px) {
   :root {
-    --tile: min(62px, 9.5vw, calc((100dvh - 100px) / 6));
     --key-h: min(56px, calc((100dvh - 100px) / 3 - 4px));
   }
-  .header { display: none; }
+  .header { height: 0; border: 0; background: none; backdrop-filter: none; overflow: visible; }
+  .header h1 { display: none; }
+  .modes { position: fixed; top: 6px; right: 8px; z-index: 20; }
+  .board { --tile: min(62px, 9.5vw, calc((100dvh - 100px) / 6)); }
   .main {
     flex-direction: row;
     justify-content: center;
@@ -277,8 +316,8 @@ button:focus-visible {
     padding: 4px 8px;
   }
   .status-bar { position: fixed; top: 6px; left: 8px; margin: 0; flex-wrap: nowrap; }
-  .toast { top: 8px; }
+  .toast { top: 38px; }
   .new-game { position: fixed; bottom: 6px; left: 50%; transform: translateX(-50%); }
   .new-game:active { transform: translateX(-50%) translateY(1px); }
-  .keyboard { width: auto; flex: 0 1 320px; padding: 0; }
+  .keyboard { width: auto; flex: 0 1 min(320px, 45vw); padding: 0; }
 }
