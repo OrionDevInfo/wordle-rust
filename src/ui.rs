@@ -6,7 +6,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, Event, HtmlElement, KeyboardEvent};
 
-use crate::game::{Game, Mark, Status, SubmitError};
+use crate::game::{possible_count, Game, Mark, Status, SubmitError};
 use crate::words;
 
 struct App {
@@ -16,6 +16,10 @@ struct App {
     keys: HashMap<char, HtmlElement>,
     toast: HtmlElement,
     new_game_btn: HtmlElement,
+    streak_el: HtmlElement,
+    possible_btn: HtmlElement,
+    streak: u32,
+    possible_visible: bool,
     last_row: Option<usize>,
 }
 
@@ -67,6 +71,11 @@ impl App {
         }
         match self.game.submit() {
             Ok(()) => {
+                match self.game.status() {
+                    Status::Won => self.streak += 1,
+                    Status::Lost => self.streak = 0,
+                    Status::Playing => {}
+                }
                 self.last_row = Some(self.game.guesses().len() - 1);
                 self.render();
                 match self.game.status() {
@@ -181,11 +190,29 @@ impl App {
             key.set_class_name(&class);
         }
 
-        if self.game.status() == Status::Playing {
-            let _ = self.new_game_btn.set_attribute("hidden", "");
+        self.new_game_btn.set_class_name(if self.game.status() == Status::Playing {
+            "new-game"
         } else {
-            let _ = self.new_game_btn.remove_attribute("hidden");
-        }
+            "new-game show"
+        });
+
+        self.streak_el.set_text_content(Some(&format!("Streak: {}", self.streak)));
+        self.streak_el.set_class_name(if self.streak > 0 { "pill hot" } else { "pill" });
+        let possible_label = if self.possible_visible {
+            format!("Possible words: {}", possible_count(self.game.guesses()))
+        } else {
+            String::from("Possible words: off")
+        };
+        self.possible_btn.set_text_content(Some(&possible_label));
+        self.possible_btn.set_class_name(if self.possible_visible {
+            "pill toggle on"
+        } else {
+            "pill toggle"
+        });
+        let _ = self.possible_btn.set_attribute(
+            "aria-pressed",
+            if self.possible_visible { "true" } else { "false" },
+        );
         self.last_row = None;
     }
 }
@@ -197,6 +224,8 @@ pub fn start() -> Result<(), JsValue> {
     let keyboard = document.get_element_by_id("keyboard").unwrap();
     let toast: HtmlElement = document.get_element_by_id("toast").unwrap().dyn_into()?;
     let new_game_btn: HtmlElement = document.get_element_by_id("new-game").unwrap().dyn_into()?;
+    let streak_el: HtmlElement = document.get_element_by_id("streak").unwrap().dyn_into()?;
+    let possible_btn: HtmlElement = document.get_element_by_id("possible").unwrap().dyn_into()?;
 
     let mut tiles = Vec::with_capacity(30);
     let mut rows = Vec::with_capacity(6);
@@ -237,6 +266,10 @@ pub fn start() -> Result<(), JsValue> {
         keys,
         toast,
         new_game_btn: new_game_btn.clone(),
+        streak_el,
+        possible_btn: possible_btn.clone(),
+        streak: 0,
+        possible_visible: false,
         last_row: None,
     }));
     app.borrow_mut().render();
@@ -298,6 +331,18 @@ pub fn start() -> Result<(), JsValue> {
     let new_game_el: &web_sys::EventTarget = new_game_btn.as_ref();
     new_game_el.add_event_listener_with_callback("click", on_new_game.as_ref().unchecked_ref())?;
     on_new_game.forget();
+
+    let on_possible = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |_: Event| {
+            let mut app = app.borrow_mut();
+            app.possible_visible = !app.possible_visible;
+            app.render();
+        })
+    };
+    let possible_el: &web_sys::EventTarget = possible_btn.as_ref();
+    possible_el.add_event_listener_with_callback("click", on_possible.as_ref().unchecked_ref())?;
+    on_possible.forget();
 
     Ok(())
 }

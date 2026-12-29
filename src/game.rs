@@ -43,6 +43,18 @@ pub fn evaluate(guess: &str, answer: &str) -> [Mark; 5] {
     marks
 }
 
+/// Number of answers still consistent with every guess made so far.
+pub fn possible_count(guesses: &[(String, [Mark; 5])]) -> usize {
+    words::answers()
+        .iter()
+        .filter(|&&answer| {
+            guesses
+                .iter()
+                .all(|(guess, marks)| evaluate(guess, answer) == *marks)
+        })
+        .count()
+}
+
 pub struct Game {
     answer: String,
     guesses: Vec<(String, [Mark; 5])>,
@@ -207,6 +219,28 @@ mod tests {
         assert_eq!(g.guesses().len(), 6);
         assert_eq!(g.submit(), Err(SubmitError::GameOver));
         assert_eq!(g.guesses().len(), 6);
+    }
+
+    #[test]
+    fn possible_count_filters_answers() {
+        assert_eq!(possible_count(&[]), words::answers().len());
+
+        // The real answer always survives filtering, and clues narrow the list.
+        let answer = "crate";
+        let mut guesses: Vec<(String, [Mark; 5])> = Vec::new();
+        for guess in ["slump", "brick", "ghost"] {
+            guesses.push((guess.to_string(), evaluate(guess, answer)));
+        }
+        let narrowed = possible_count(&guesses);
+        assert!(narrowed >= 1 && narrowed < words::answers().len());
+
+        // All green for a word leaves exactly that word.
+        guesses.push(("crate".to_string(), [Mark::Correct; 5]));
+        assert_eq!(possible_count(&guesses), 1);
+
+        // Contradictory clues leave none.
+        guesses.push(("crate".to_string(), [Mark::Absent; 5]));
+        assert_eq!(possible_count(&guesses), 0);
     }
 
     #[test]

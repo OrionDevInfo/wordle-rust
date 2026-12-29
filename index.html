@@ -9,9 +9,13 @@
 <body>
 <header class="header"><h1>Wordle</h1></header>
 <main class="main">
+  <div class="status-bar">
+    <span id="streak" class="pill">Streak: 0</span>
+    <button id="possible" class="pill toggle" type="button" aria-pressed="false">Possible words: off</button>
+  </div>
   <div id="board" class="board" aria-label="Guess grid"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <button id="new-game" class="new-game" type="button" hidden>New game</button>
+  <button id="new-game" class="new-game" type="button">New game</button>
   <div id="keyboard" class="keyboard" aria-label="Keyboard"></div>
 </main>
 <script type="module">
