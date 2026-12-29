@@ -5,6 +5,9 @@
   --border: #d3d6da;
   --bg: #ffffff;
   --text: #1a1a1b;
+  --header: 52px;
+  --tile: min(62px, 16vw, calc((100dvh - 270px) / 6));
+  --key-h: min(56px, 7.5vh);
 }
 
 * { box-sizing: border-box; }
@@ -17,12 +20,13 @@ html, body {
   font-family: "Helvetica Neue", Arial, sans-serif;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 [hidden] { display: none !important; }
 
 .header {
-  height: 52px;
+  height: var(--header);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -33,7 +37,7 @@ html, body {
   margin: 0;
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 700;
-  font-size: 32px;
+  font-size: min(32px, 7vw);
   letter-spacing: 0.5px;
 }
 
@@ -42,7 +46,8 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  min-height: calc(100vh - 52px);
+  min-height: calc(100vh - var(--header));
+  min-height: calc(100dvh - var(--header));
   padding: 10px 0 14px;
   gap: 10px;
 }
@@ -63,13 +68,13 @@ html, body {
 .row.shake { animation: shake 0.4s ease; }
 
 .tile {
-  width: min(62px, 16vw, 11vh);
-  height: min(62px, 16vw, 11vh);
+  width: var(--tile);
+  height: var(--tile);
   border: 2px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: min(32px, 8vw, 5.6vh);
+  font-size: calc(var(--tile) * 0.52);
   font-weight: 700;
   text-transform: uppercase;
   line-height: 1;
@@ -131,7 +136,7 @@ html, body {
 }
 
 .key {
-  height: 56px;
+  height: var(--key-h);
   flex: 1 1 0;
   max-width: 44px;
   border: none;
@@ -139,14 +144,15 @@ html, body {
   background: #d3d6da;
   color: var(--text);
   font-family: inherit;
-  font-size: 14px;
+  font-size: clamp(10px, 3.3vw, 14px);
   font-weight: 700;
   text-transform: uppercase;
   cursor: pointer;
   padding: 0;
+  touch-action: manipulation;
 }
 
-.key.wide { flex: 1.5 1 0; max-width: 66px; font-size: 12px; }
+.key.wide { flex: 1.5 1 0; max-width: 66px; font-size: clamp(9px, 2.5vw, 12px); }
 .key.correct { background: var(--green); color: #fff; }
 .key.present { background: var(--yellow); color: #fff; }
 .key.absent { background: var(--gray); color: #fff; }
@@ -172,4 +178,27 @@ html, body {
   0% { opacity: 0; }
   10%, 85% { opacity: 1; }
   100% { opacity: 0; }
+}
+
+@media (max-height: 700px) {
+  .main { padding: 6px 0 8px; gap: 6px; }
+}
+
+/* Phones held sideways: board and keyboard side by side. */
+@media (orientation: landscape) and (max-height: 500px) {
+  :root {
+    --header: 40px;
+    --tile: min(62px, 11vw, calc((100dvh - 110px) / 6));
+    --key-h: min(56px, calc((100dvh - 110px) / 3 - 4px));
+  }
+  .header h1 { font-size: min(26px, 5vh); }
+  .main {
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    gap: 4vw;
+    padding: 4px 8px;
+  }
+  .keyboard { width: auto; flex: 0 1 380px; padding: 0; }
+  .new-game { position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%); padding: 8px 16px; font-size: 14px; }
 }
