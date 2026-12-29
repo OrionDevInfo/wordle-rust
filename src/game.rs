@@ -1,0 +1,225 @@
+use crate::words;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Correct,
+    Present,
+    Absent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Playing,
+    Won,
+    Lost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitError {
+    NotEnough,
+    NotAWord,
+    GameOver,
+}
+
+pub fn evaluate(guess: &str, answer: &str) -> [Mark; 5] {
+    let guess: Vec<char> = guess.chars().collect();
+    let mut answer: Vec<Option<char>> = answer.chars().map(Some).collect();
+    let mut marks = [Mark::Absent; 5];
+    for i in 0..5 {
+        if guess[i] == answer[i].unwrap() {
+            marks[i] = Mark::Correct;
+            answer[i] = None;
+        }
+    }
+    for i in 0..5 {
+        if marks[i] == Mark::Correct {
+            continue;
+        }
+        if let Some(pos) = answer.iter().position(|&c| c == Some(guess[i])) {
+            marks[i] = Mark::Present;
+            answer[pos] = None;
+        }
+    }
+    marks
+}
+
+pub struct Game {
+    answer: String,
+    guesses: Vec<(String, [Mark; 5])>,
+    input: String,
+    status: Status,
+}
+
+impl Game {
+    pub fn new(answer: impl Into<String>) -> Self {
+        Game {
+            answer: answer.into(),
+            guesses: Vec::new(),
+            input: String::new(),
+            status: Status::Playing,
+        }
+    }
+
+    pub fn answer(&self) -> &str {
+        &self.answer
+    }
+
+    pub fn guesses(&self) -> &[(String, [Mark; 5])] {
+        &self.guesses
+    }
+
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    pub fn type_letter(&mut self, c: char) {
+        let c = c.to_ascii_lowercase();
+        if self.status == Status::Playing && self.input.len() < 5 && c.is_ascii_lowercase() {
+            self.input.push(c);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.status == Status::Playing {
+            self.input.pop();
+        }
+    }
+
+    pub fn submit(&mut self) -> Result<(), SubmitError> {
+        if self.status != Status::Playing {
+            return Err(SubmitError::GameOver);
+        }
+        if self.input.len() != 5 {
+            return Err(SubmitError::NotEnough);
+        }
+        if !words::is_valid_guess(&self.input) {
+            return Err(SubmitError::NotAWord);
+        }
+        let marks = evaluate(&self.input, &self.answer);
+        let guess = std::mem::take(&mut self.input);
+        self.guesses.push((guess, marks));
+        if marks == [Mark::Correct; 5] {
+            self.status = Status::Won;
+        } else if self.guesses.len() == 6 {
+            self.status = Status::Lost;
+        }
+        Ok(())
+    }
+
+    pub fn new_game(&mut self, answer: impl Into<String>) {
+        *self = Game::new(answer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_match_all_correct() {
+        assert_eq!(evaluate("crate", "crate"), [Mark::Correct; 5]);
+    }
+
+    #[test]
+    fn absent_letters() {
+        assert_eq!(
+            evaluate("mummy", "crate"),
+            [Mark::Absent, Mark::Absent, Mark::Absent, Mark::Absent, Mark::Absent]
+        );
+    }
+
+    #[test]
+    fn duplicate_letters_use_two_pass_rule() {
+        // answer crate: only one 'e' and one 'r'
+        assert_eq!(
+            evaluate("eerie", "crate"),
+            [Mark::Absent, Mark::Absent, Mark::Present, Mark::Absent, Mark::Correct]
+        );
+        assert_eq!(
+            evaluate("abbey", "kayak"),
+            [Mark::Present, Mark::Absent, Mark::Absent, Mark::Absent, Mark::Present]
+        );
+        // greens consume letters before yellows
+        assert_eq!(
+            evaluate("geese", "these"),
+            [Mark::Absent, Mark::Absent, Mark::Correct, Mark::Correct, Mark::Correct]
+        );
+    }
+
+    #[test]
+    fn game_rejects_bad_guesses_without_using_rows() {
+        let mut g = Game::new("crate");
+        assert_eq!(g.submit(), Err(SubmitError::NotEnough));
+        g.type_letter('z');
+        g.type_letter('z');
+        g.type_letter('z');
+        g.type_letter('z');
+        g.type_letter('z');
+        assert_eq!(g.submit(), Err(SubmitError::NotAWord));
+        assert!(g.guesses().is_empty());
+        assert_eq!(g.input(), "zzzzz");
+    }
+
+    #[test]
+    fn typing_caps_at_five_and_ignores_non_letters() {
+        let mut g = Game::new("crate");
+        for c in "crate!1é".chars() {
+            g.type_letter(c);
+        }
+        assert_eq!(g.input(), "crate");
+        g.backspace();
+        assert_eq!(g.input(), "crat");
+        for _ in 0..10 {
+            g.backspace();
+        }
+        assert_eq!(g.input(), "");
+    }
+
+    #[test]
+    fn win_stops_input_and_submit() {
+        let mut g = Game::new("crate");
+        for c in "crate".chars() {
+            g.type_letter(c);
+        }
+        assert_eq!(g.submit(), Ok(()));
+        assert_eq!(g.status(), Status::Won);
+        assert_eq!(g.guesses().len(), 1);
+        g.type_letter('a');
+        assert_eq!(g.input(), "");
+        assert_eq!(g.submit(), Err(SubmitError::GameOver));
+        assert_eq!(g.guesses().len(), 1);
+    }
+
+    #[test]
+    fn six_wrong_guesses_lose() {
+        let mut g = Game::new("crate");
+        for _ in 0..6 {
+            for c in "slump".chars() {
+                g.type_letter(c);
+            }
+            assert_eq!(g.submit(), Ok(()));
+        }
+        assert_eq!(g.status(), Status::Lost);
+        assert_eq!(g.guesses().len(), 6);
+        assert_eq!(g.submit(), Err(SubmitError::GameOver));
+        assert_eq!(g.guesses().len(), 6);
+    }
+
+    #[test]
+    fn new_game_resets_everything() {
+        let mut g = Game::new("crate");
+        for c in "slump".chars() {
+            g.type_letter(c);
+        }
+        g.submit();
+        g.new_game("brick");
+        assert_eq!(g.answer(), "brick");
+        assert_eq!(g.guesses().len(), 0);
+        assert_eq!(g.input(), "");
+        assert_eq!(g.status(), Status::Playing);
+    }
+}
