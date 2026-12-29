@@ -6,7 +6,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, Event, HtmlElement, KeyboardEvent};
 
-use crate::game::{possible_count, Game, Mark, Status, SubmitError};
+use crate::game::{possible_count, Game, Mark, Session, Status, SubmitError};
 use crate::words;
 
 struct App {
@@ -18,7 +18,7 @@ struct App {
     new_game_btn: HtmlElement,
     streak_el: HtmlElement,
     possible_btn: HtmlElement,
-    streak: u32,
+    session: Session,
     possible_visible: bool,
     last_row: Option<usize>,
 }
@@ -71,10 +71,9 @@ impl App {
         }
         match self.game.submit() {
             Ok(()) => {
-                match self.game.status() {
-                    Status::Won => self.streak += 1,
-                    Status::Lost => self.streak = 0,
-                    Status::Playing => {}
+                let won = self.game.status() == Status::Won;
+                if self.game.status() != Status::Playing {
+                    self.session.record(self.game.guesses().len() as u32, won);
                 }
                 self.last_row = Some(self.game.guesses().len() - 1);
                 self.render();
@@ -196,12 +195,22 @@ impl App {
             "new-game show"
         });
 
-        self.streak_el.set_text_content(Some(&format!("Streak: {}", self.streak)));
-        self.streak_el.set_class_name(if self.streak > 0 { "pill hot" } else { "pill" });
-        let possible_label = if self.possible_visible {
-            format!("Possible words: {}", possible_count(self.game.guesses()))
+        let streak_label = if self.session.streak == 0 {
+            String::from("Streak: 0")
         } else {
-            String::from("Possible words: off")
+            format!(
+                "Streak: {} · Avg: {:.1} · Best: {}",
+                self.session.streak,
+                self.session.average(),
+                self.session.best
+            )
+        };
+        self.streak_el.set_text_content(Some(&streak_label));
+        self.streak_el.set_class_name(if self.session.streak > 0 { "pill hot" } else { "pill" });
+        let possible_label = if self.possible_visible {
+            format!("Words left: {}", possible_count(self.game.guesses()))
+        } else {
+            String::from("Words left: off")
         };
         self.possible_btn.set_text_content(Some(&possible_label));
         self.possible_btn.set_class_name(if self.possible_visible {
@@ -268,7 +277,7 @@ pub fn start() -> Result<(), JsValue> {
         new_game_btn: new_game_btn.clone(),
         streak_el,
         possible_btn: possible_btn.clone(),
-        streak: 0,
+        session: Session::default(),
         possible_visible: false,
         last_row: None,
     }));

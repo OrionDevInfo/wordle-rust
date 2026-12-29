@@ -55,6 +55,35 @@ pub fn possible_count(guesses: &[(String, [Mark; 5])]) -> usize {
         .count()
 }
 
+/// Win streak and guess statistics for the current page session.
+#[derive(Debug, Default, PartialEq)]
+pub struct Session {
+    pub streak: u32,
+    pub guesses_in_streak: u32,
+    /// Fewest guesses in a win during the current streak; 0 when there is none.
+    pub best: u32,
+}
+
+impl Session {
+    pub fn record(&mut self, guesses: u32, won: bool) {
+        if !won {
+            *self = Session::default();
+            return;
+        }
+        self.streak += 1;
+        self.guesses_in_streak += guesses;
+        self.best = if self.best == 0 { guesses } else { self.best.min(guesses) };
+    }
+
+    pub fn average(&self) -> f64 {
+        if self.streak == 0 {
+            0.0
+        } else {
+            self.guesses_in_streak as f64 / self.streak as f64
+        }
+    }
+}
+
 pub struct Game {
     answer: String,
     guesses: Vec<(String, [Mark; 5])>,
@@ -241,6 +270,23 @@ mod tests {
         // Contradictory clues leave none.
         guesses.push(("crate".to_string(), [Mark::Absent; 5]));
         assert_eq!(possible_count(&guesses), 0);
+    }
+
+    #[test]
+    fn session_tracks_streak_average_and_best() {
+        let mut s = Session::default();
+        assert_eq!(s.average(), 0.0);
+        s.record(3, true);
+        s.record(4, true);
+        assert_eq!(s, Session { streak: 2, guesses_in_streak: 7, best: 3 });
+        assert_eq!(s.average(), 3.5);
+        s.record(2, true);
+        assert_eq!(s, Session { streak: 3, guesses_in_streak: 9, best: 2 });
+        assert_eq!(s.average(), 3.0);
+
+        s.record(6, false);
+        assert_eq!(s, Session::default());
+        assert_eq!(s.average(), 0.0);
     }
 
     #[test]

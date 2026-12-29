@@ -248,6 +248,11 @@ button:focus-visible {
   100% { opacity: 0; }
 }
 
+@media (max-width: 380px) {
+  .status-bar { gap: 6px; }
+  .pill { height: 26px; padding: 0 9px; font-size: 11px; }
+}
+
 @media (max-height: 700px) {
   :root { --header: 46px; }
   .main { padding: 6px 0; gap: 6px; }
