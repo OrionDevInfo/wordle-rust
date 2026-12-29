@@ -61,6 +61,10 @@ impl App {
     }
 
     fn enter(&mut self) {
+        if self.game.status() != Status::Playing {
+            self.new_game();
+            return;
+        }
         match self.game.submit() {
             Ok(()) => {
                 self.last_row = Some(self.game.guesses().len() - 1);
@@ -284,7 +288,10 @@ pub fn start() -> Result<(), JsValue> {
 
     let on_new_game = {
         let app = app.clone();
-        Closure::<dyn FnMut(Event)>::new(move |_: Event| {
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            if let Some(btn) = e.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+                let _ = btn.blur();
+            }
             app.borrow_mut().new_game();
         })
     };
