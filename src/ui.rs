@@ -1,0 +1,296 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::{Document, Element, Event, HtmlElement, KeyboardEvent};
+
+use crate::game::{Game, Mark, Status, SubmitError};
+use crate::words;
+
+struct App {
+    game: Game,
+    tiles: Vec<HtmlElement>,
+    rows: Vec<HtmlElement>,
+    keys: HashMap<char, HtmlElement>,
+    toast: HtmlElement,
+    new_game_btn: HtmlElement,
+    last_row: Option<usize>,
+}
+
+fn div(document: &Document, class: &str) -> Result<HtmlElement, JsValue> {
+    let el = document.create_element("div")?;
+    el.set_class_name(class);
+    Ok(el.dyn_into::<HtmlElement>().unwrap())
+}
+
+fn key_button(document: &Document, label: &str, data_key: &str, class: &str) -> Result<HtmlElement, JsValue> {
+    let el = document.create_element("button")?;
+    el.set_class_name(class);
+    el.set_attribute("type", "button")?;
+    el.set_attribute("data-key", data_key)?;
+    el.set_text_content(Some(label));
+    Ok(el.dyn_into::<HtmlElement>().unwrap())
+}
+
+fn mark_class(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Correct => "correct",
+        Mark::Present => "present",
+        Mark::Absent => "absent",
+    }
+}
+
+impl App {
+    fn press(&mut self, key: &str) {
+        match key {
+            "enter" => self.enter(),
+            "backspace" => {
+                self.game.backspace();
+                self.render();
+            }
+            k if k.len() == 1 => {
+                if let Some(c) = k.chars().next() {
+                    self.game.type_letter(c);
+                    self.render();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn enter(&mut self) {
+        match self.game.submit() {
+            Ok(()) => {
+                self.last_row = Some(self.game.guesses().len() - 1);
+                self.render();
+                match self.game.status() {
+                    Status::Won => self.toast("You got it!", true),
+                    Status::Lost => {
+                        self.toast(&format!("The word was {}", self.game.answer().to_uppercase()), true)
+                    }
+                    Status::Playing => {
+                        self.toast.set_class_name("");
+                        self.toast.set_text_content(Some(""));
+                    }
+                }
+            }
+            Err(SubmitError::NotEnough) => {
+                self.shake();
+                self.toast("Not enough letters", false);
+            }
+            Err(SubmitError::NotAWord) => {
+                self.shake();
+                self.toast("Not in word list", false);
+            }
+            Err(SubmitError::GameOver) => {}
+        }
+    }
+
+    fn new_game(&mut self) {
+        let previous = self.game.answer().to_owned();
+        let list = words::answers();
+        let answer = loop {
+            let i = (js_sys::Math::random() * list.len() as f64) as usize;
+            if list[i] != previous {
+                break list[i];
+            }
+        };
+        self.game.new_game(answer);
+        self.last_row = None;
+        self.toast.set_class_name("");
+        self.toast.set_text_content(Some(""));
+        self.render();
+    }
+
+    fn toast(&self, msg: &str, sticky: bool) {
+        self.toast.set_text_content(Some(msg));
+        if sticky {
+            self.toast.set_class_name("show sticky");
+        } else {
+            self.toast.set_class_name("");
+            let _ = self.toast.offset_width();
+            self.toast.set_class_name("show");
+        }
+    }
+
+    fn shake(&self) {
+        let row = &self.rows[self.game.guesses().len().min(5)];
+        let _ = row.set_class_name("row");
+        let _ = row.offset_width();
+        let _ = row.set_class_name("row shake");
+    }
+
+    fn render(&mut self) {
+        let input: Vec<char> = self.game.input().chars().collect();
+        let guesses: Vec<(String, [Mark; 5])> = self.game.guesses().to_vec();
+
+        for r in 0..6 {
+            for c in 0..5 {
+                let tile = &self.tiles[r * 5 + c];
+                let mut class = String::from("tile");
+                let ch = if let Some((guess, marks)) = guesses.get(r) {
+                    class.push(' ');
+                    class.push_str(mark_class(marks[c]));
+                    if self.last_row == Some(r) {
+                        class.push_str(" reveal");
+                        let _ = tile.set_attribute("style", &format!("animation-delay:{}ms", c * 120));
+                    } else {
+                        let _ = tile.remove_attribute("style");
+                    }
+                    guess.chars().nth(c)
+                } else if r == guesses.len() {
+                    let ch = input.get(c).copied();
+                    if ch.is_some() {
+                        class.push_str(" filled");
+                    }
+                    ch
+                } else {
+                    None
+                };
+                match ch {
+                    Some(ch) => tile.set_text_content(Some(&ch.to_uppercase().to_string())),
+                    None => tile.set_text_content(Some("")),
+                }
+                tile.set_class_name(&class);
+            }
+        }
+
+        for (ch, key) in &self.keys {
+            let mut best: Option<Mark> = None;
+            for (guess, marks) in &guesses {
+                for (i, gc) in guess.chars().enumerate() {
+                    if gc == *ch {
+                        best = Some(match (best, marks[i]) {
+                            (_, Mark::Correct) | (Some(Mark::Correct), _) => Mark::Correct,
+                            (_, Mark::Present) | (Some(Mark::Present), _) => Mark::Present,
+                            _ => Mark::Absent,
+                        });
+                    }
+                }
+            }
+            let class = match best {
+                Some(m) => format!("key {}", mark_class(m)),
+                None => String::from("key"),
+            };
+            key.set_class_name(&class);
+        }
+
+        if self.game.status() == Status::Playing {
+            let _ = self.new_game_btn.set_attribute("hidden", "");
+        } else {
+            let _ = self.new_game_btn.remove_attribute("hidden");
+        }
+        self.last_row = None;
+    }
+}
+
+#[wasm_bindgen(start)]
+pub fn start() -> Result<(), JsValue> {
+    let document = web_sys::window().unwrap().document().unwrap();
+    let board = document.get_element_by_id("board").unwrap();
+    let keyboard = document.get_element_by_id("keyboard").unwrap();
+    let toast: HtmlElement = document.get_element_by_id("toast").unwrap().dyn_into()?;
+    let new_game_btn: HtmlElement = document.get_element_by_id("new-game").unwrap().dyn_into()?;
+
+    let mut tiles = Vec::with_capacity(30);
+    let mut rows = Vec::with_capacity(6);
+    for _ in 0..6 {
+        let row = div(&document, "row")?;
+        for _ in 0..5 {
+            let tile = div(&document, "tile")?;
+            row.append_child(&tile)?;
+            tiles.push(tile);
+        }
+        board.append_child(&row)?;
+        rows.push(row);
+    }
+
+    let mut keys = HashMap::new();
+    for (i, row_keys) in ["qwertyuiop", "asdfghjkl", "zxcvbnm"].iter().enumerate() {
+        let row = div(&document, "key-row")?;
+        if i == 1 {
+            let enter = key_button(&document, "Enter", "enter", "key wide")?; row.append_child(&enter)?;
+        }
+        for ch in row_keys.chars() {
+            let k = key_button(&document, &ch.to_ascii_uppercase().to_string(), &ch.to_string(), "key")?;
+            keys.insert(ch, k.clone());
+            row.append_child(&k)?;
+        }
+        if i == 1 {
+            let back = key_button(&document, "⌫", "backspace", "key wide")?; row.append_child(&back)?;
+        }
+        keyboard.append_child(&row)?;
+    }
+
+    let list = words::answers();
+    let answer = list[(js_sys::Math::random() * list.len() as f64) as usize];
+    let app = Rc::new(RefCell::new(App {
+        game: Game::new(answer),
+        tiles,
+        rows,
+        keys,
+        toast,
+        new_game_btn: new_game_btn.clone(),
+        last_row: None,
+    }));
+    app.borrow_mut().render();
+
+    let on_key = {
+        let app = app.clone();
+        Closure::<dyn FnMut(KeyboardEvent)>::new(move |e: KeyboardEvent| {
+            if e.ctrl_key() || e.meta_key() || e.alt_key() {
+                return;
+            }
+            let key = e.key();
+            match key.as_str() {
+                "Enter" => {
+                    e.prevent_default();
+                    app.borrow_mut().press("enter");
+                }
+                "Backspace" => {
+                    e.prevent_default();
+                    app.borrow_mut().press("backspace");
+                }
+                _ => {
+                    let mut chars = key.chars();
+                    if let (Some(c), None) = (chars.next(), chars.next()) {
+                        if c.is_ascii_alphabetic() {
+                            app.borrow_mut().press(&c.to_ascii_lowercase().to_string());
+                        }
+                    }
+                }
+            }
+        })
+    };
+    let window = web_sys::window().unwrap();
+    window.add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref())?;
+    on_key.forget();
+
+    let on_click = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            if let Some(key) = target.get_attribute("data-key") {
+                app.borrow_mut().press(&key);
+            }
+        })
+    };
+    keyboard.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())?;
+    on_click.forget();
+
+    let on_new_game = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |_: Event| {
+            app.borrow_mut().new_game();
+        })
+    };
+    let new_game_el: &web_sys::EventTarget = new_game_btn.as_ref();
+    new_game_el.add_event_listener_with_callback("click", on_new_game.as_ref().unchecked_ref())?;
+    on_new_game.forget();
+
+    Ok(())
+}

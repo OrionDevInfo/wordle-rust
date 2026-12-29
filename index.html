@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wordle</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<header class="header"><h1>Wordle</h1></header>
+<main class="main">
+  <div id="board" class="board" aria-label="Guess grid"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <button id="new-game" class="new-game" type="button" hidden>New game</button>
+  <div id="keyboard" class="keyboard" aria-label="Keyboard"></div>
+</main>
+<script type="module">
+  import init from './pkg/wordle_rust.js';
+  init();
+</script>
+</body>
+</html>
