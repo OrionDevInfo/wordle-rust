@@ -7,7 +7,7 @@ endless: after each game, hit **New game** for a fresh word. Pick 5-, 6- or
 many answers fit your clues.
 
 Modes: **Endless** (with an optional hint timer that disables one unneeded,
-untried letter every 1/2/3/5 min), **Daily** (one 5-letter word per local day,
+untried letter every 30s or 1/2/3/5 min), **Daily** (one 5-letter word per local day,
 same for every player, result saved for the day) and **Timed** (1/2/3/5-minute
 limit; running out loses). A WordReference EN→FR link appears after each game.
 Streaks, averages and bests are kept per length and mode (daily history is

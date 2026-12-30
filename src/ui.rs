@@ -14,7 +14,7 @@ use crate::words;
 
 const ROWS: usize = 6;
 const MAX_COLS: usize = 7;
-const HINT_CYCLE: [u32; 4] = [1, 2, 3, 5];
+const HINT_CYCLE: [u32; 5] = [30, 60, 120, 180, 300]; // seconds
 const LIMIT_CYCLE: [u32; 4] = [1, 2, 3, 5];
 const DAILY_GAME_KEY: &str = "wordle-daily-game-v1";
 const DAILY_HISTORY_KEY: &str = "wordle-daily-history-v1";
@@ -72,7 +72,7 @@ struct App {
     limit_btn: HtmlElement,
     clock_el: HtmlElement,
     buckets: HashMap<String, Session>,
-    hint_minutes: Option<u32>,
+    hint_secs: Option<u32>,
     timed_minutes: u32,
     daily_date: String,
     daily_history_raw: String,
@@ -309,11 +309,11 @@ impl App {
     }
 
     fn cycle_hints(&mut self) {
-        self.hint_minutes = match self.hint_minutes {
+        self.hint_secs = match self.hint_secs {
             None => Some(HINT_CYCLE[0]),
-            Some(m) => HINT_CYCLE
+            Some(secs) => HINT_CYCLE
                 .iter()
-                .position(|&x| x == m)
+                .position(|&x| x == secs)
                 .and_then(|i| HINT_CYCLE.get(i + 1).copied()),
         };
         // Changing the interval reschedules hints from now without touching the game.
@@ -356,12 +356,12 @@ impl App {
     }
 
     fn hint_tick(&mut self) {
-        let Some(minutes) = self.hint_minutes else { return };
+        let Some(secs) = self.hint_secs else { return };
         if self.game.status() != Status::Playing {
             return;
         }
         let elapsed = now_ms() - self.round_start_ms;
-        let due = (self.hints_given as f64 + 1.0) * minutes as f64 * 60_000.0;
+        let due = (self.hints_given as f64 + 1.0) * secs as f64 * 1000.0;
         if elapsed >= due {
             self.hints_given += 1;
             let roll = js_sys::Math::random();
@@ -520,19 +520,20 @@ impl App {
         );
 
         self.hints_btn.set_hidden(self.mode == PlayMode::Timed);
-        let hints_label = match self.hint_minutes {
-            Some(m) => format!("Hint timer: {m}m"),
+        let hints_label = match self.hint_secs {
+            Some(secs) if secs % 60 == 0 => format!("Hint timer: {}m", secs / 60),
+            Some(secs) => format!("Hint timer: {secs}s"),
             None => String::from("Hint timer: off"),
         };
         self.hints_btn.set_text_content(Some(&hints_label));
-        self.hints_btn.set_class_name(if self.hint_minutes.is_some() {
+        self.hints_btn.set_class_name(if self.hint_secs.is_some() {
             "pill toggle on"
         } else {
             "pill toggle"
         });
         let _ = self.hints_btn.set_attribute(
             "aria-pressed",
-            if self.hint_minutes.is_some() { "true" } else { "false" },
+            if self.hint_secs.is_some() { "true" } else { "false" },
         );
 
         let timed = self.mode == PlayMode::Timed;
@@ -645,7 +646,7 @@ pub fn start() -> Result<(), JsValue> {
         limit_btn: limit_btn.clone(),
         clock_el,
         buckets: HashMap::new(),
-        hint_minutes: None,
+        hint_secs: None,
         timed_minutes: 2,
         daily_date: today_string(),
         daily_history_raw,
