@@ -79,6 +79,7 @@ struct App {
     storage: Option<Storage>,
     possible_visible: bool,
     round_start_ms: f64,
+    timed_started: bool,
     hints_given: u32,
     last_row: Option<usize>,
 }
@@ -170,6 +171,10 @@ impl App {
         }
         match self.game.submit() {
             Ok(()) => {
+                if self.mode == PlayMode::Timed && !self.timed_started {
+                    self.timed_started = true;
+                    self.round_start_ms = now_ms();
+                }
                 if self.game.status() != Status::Playing {
                     self.record_outcome();
                 }
@@ -225,6 +230,7 @@ impl App {
         self.game = Game::new(answer);
         self.last_row = None;
         self.round_start_ms = now_ms();
+        self.timed_started = false;
         self.hints_given = 0;
         self.toast.set_class_name("toast");
         self.toast.set_text_content(Some(""));
@@ -269,6 +275,7 @@ impl App {
                 self.game = Game::replay(answer, &refs);
                 self.last_row = None;
                 self.round_start_ms = now_ms();
+                self.timed_started = false;
                 self.hints_given = 0;
                 self.toast.set_class_name("toast");
                 self.toast.set_text_content(Some(""));
@@ -284,7 +291,7 @@ impl App {
                 self.mode = mode;
                 self.start_game(answer);
                 if mode == PlayMode::Timed {
-                    let msg = format!("{} min on the clock", self.timed_minutes);
+                    let msg = format!("{} min on the clock — starts with your first guess", self.timed_minutes);
                     self.toast(&msg, false);
                 }
             }
@@ -322,7 +329,7 @@ impl App {
             .and_then(|i| LIMIT_CYCLE.get(i + 1).copied())
             .unwrap_or(LIMIT_CYCLE[0]);
         self.start_game(pick_answer(self.word_len, None));
-        let msg = format!("Limit: {} min — new game", self.timed_minutes);
+        let msg = format!("Limit: {} min — starts with your first guess", self.timed_minutes);
         self.toast(&msg, false);
     }
 
@@ -330,7 +337,7 @@ impl App {
         if self.mode != PlayMode::Timed {
             self.hint_tick();
         }
-        if self.mode != PlayMode::Timed || self.game.status() != Status::Playing {
+        if self.mode != PlayMode::Timed || self.game.status() != Status::Playing || !self.timed_started {
             return;
         }
         let elapsed = now_ms() - self.round_start_ms;
@@ -533,7 +540,7 @@ impl App {
         self.clock_el.set_hidden(!timed);
         self.limit_btn.set_text_content(Some(&format!("Limit: {} min", self.timed_minutes)));
         if timed {
-            let elapsed = (now_ms() - self.round_start_ms).max(0.0);
+            let elapsed = if self.timed_started { (now_ms() - self.round_start_ms).max(0.0) } else { 0.0 };
             if self.game.status() == Status::Playing {
                 self.update_clock(elapsed);
             } else {
@@ -645,6 +652,7 @@ pub fn start() -> Result<(), JsValue> {
         storage,
         possible_visible: false,
         round_start_ms: now_ms(),
+        timed_started: false,
         hints_given: 0,
         last_row: None,
     }));
