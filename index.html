@@ -8,8 +8,13 @@
 </head>
 <body>
 <header class="header">
+  <div class="modes" id="modes-play" role="group" aria-label="Game mode">
+    <button class="mode active" type="button" data-play="endless" aria-pressed="true">Endless</button>
+    <button class="mode" type="button" data-play="daily" aria-pressed="false">Daily</button>
+    <button class="mode" type="button" data-play="timed" aria-pressed="false">Timed</button>
+  </div>
   <h1>Wordle</h1>
-  <div class="modes" id="modes" role="group" aria-label="Word length">
+  <div class="modes" id="modes-len" role="group" aria-label="Word length">
     <button class="mode active" type="button" data-len="5" aria-pressed="true">5</button>
     <button class="mode" type="button" data-len="6" aria-pressed="false">6</button>
     <button class="mode" type="button" data-len="7" aria-pressed="false">7</button>
@@ -19,10 +24,17 @@
   <div class="status-bar">
     <span id="streak" class="pill">Streak: 0</span>
     <button id="possible" class="pill toggle" type="button" aria-pressed="false">Words left: off</button>
+    <button id="hints" class="pill toggle" type="button" aria-pressed="false">Hint timer: off</button>
+    <button id="limit" class="pill toggle" type="button" aria-pressed="false">Limit: 2 min</button>
+    <span id="clock" class="pill clock">02:00</span>
   </div>
   <div id="board" class="board" aria-label="Guess grid"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <button id="new-game" class="new-game" type="button">New game</button>
+  <div class="end-actions" id="end-actions">
+    <button id="new-game" class="new-game" type="button">New game</button>
+    <span id="daily-done" class="pill done">New word tomorrow</span>
+    <a id="meaning" class="meaning" target="_blank" rel="noopener">Meaning EN→FR</a>
+  </div>
   <div id="keyboard" class="keyboard" aria-label="Keyboard"></div>
 </main>
 <script type="module">

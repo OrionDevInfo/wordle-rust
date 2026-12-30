@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +59,7 @@ pub fn possible_count(guesses: &[(String, Vec<Mark>)], word_len: usize) -> usize
 }
 
 /// Win streak and guess statistics for the current page session.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Session {
     pub streak: u32,
     pub guesses_in_streak: u32,
@@ -90,6 +92,7 @@ pub struct Game {
     guesses: Vec<(String, Vec<Mark>)>,
     input: String,
     status: Status,
+    disabled: [bool; 26],
 }
 
 impl Game {
@@ -99,6 +102,7 @@ impl Game {
             guesses: Vec::new(),
             input: String::new(),
             status: Status::Playing,
+            disabled: [false; 26],
         }
     }
 
@@ -127,6 +131,7 @@ impl Game {
         if self.status == Status::Playing
             && self.input.len() < self.word_len()
             && c.is_ascii_lowercase()
+            && !self.is_disabled(c)
         {
             self.input.push(c);
         }
@@ -163,6 +168,145 @@ impl Game {
     pub fn new_game(&mut self, answer: impl Into<String>) {
         *self = Game::new(answer);
     }
+
+    /// Ends a still-running game as a loss (clock ran out).
+    pub fn time_out(&mut self) -> bool {
+        if self.status == Status::Playing {
+            self.status = Status::Lost;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_disabled(&self, c: char) -> bool {
+        c.is_ascii_lowercase() && self.disabled[(c as u8 - b'a') as usize]
+    }
+
+    /// Letters that are neither in the answer nor used in any guess or the current input.
+    pub fn hint_candidates(&self) -> Vec<char> {
+        let mut used = [false; 26];
+        let chars = self
+            .answer
+            .chars()
+            .chain(self.input.chars())
+            .chain(self.guesses.iter().flat_map(|(g, _)| g.chars()));
+        for ch in chars {
+            if ch.is_ascii_lowercase() {
+                used[(ch as u8 - b'a') as usize] = true;
+            }
+        }
+        ('a'..='z')
+            .filter(|&c| !used[(c as u8 - b'a') as usize] && !self.disabled[(c as u8 - b'a') as usize])
+            .collect()
+    }
+
+    /// Disables one eligible letter (chosen by `roll` in 0..1) and returns it.
+    pub fn grant_hint(&mut self, roll: f64) -> Option<char> {
+        if self.status != Status::Playing {
+            return None;
+        }
+        let candidates = self.hint_candidates();
+        if candidates.is_empty() {
+            return None;
+        }
+        let idx = ((roll.clamp(0.0, 0.999_999) * candidates.len() as f64) as usize).min(candidates.len() - 1);
+        let c = candidates[idx];
+        self.disabled[(c as u8 - b'a') as usize] = true;
+        Some(c)
+    }
+
+    /// Rebuilds a game from previously submitted guesses (used to restore the daily puzzle).
+    pub fn replay(answer: &str, guesses: &[&str]) -> Game {
+        let mut g = Game::new(answer);
+        for guess in guesses {
+            for c in guess.chars() {
+                g.type_letter(c);
+            }
+            if g.submit().is_err() {
+                g.input.clear();
+            }
+        }
+        g
+    }
+}
+
+/// Previous calendar day for a `YYYY-MM-DD` string.
+pub fn prev_date(date: &str) -> String {
+    let mut parts = date.split('-');
+    let y: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1970);
+    let m: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let d: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let (y, m, d) = civil_from_days(days_from_civil(y, m, d) - 1);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+/// Parses `date,guesses` lines; `guesses` is 0 for a lost daily game.
+pub fn parse_history(raw: &str) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for line in raw.lines() {
+        let Some((date, guesses)) = line.split_once(',') else { continue };
+        let Ok(guesses) = guesses.trim().parse::<u32>() else { continue };
+        if date.len() == 10 {
+            out.retain(|(d, _)| d != date);
+            out.push((date.to_string(), guesses));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+pub fn upsert_history(raw: &str, date: &str, guesses: u32) -> String {
+    let mut entries = parse_history(raw);
+    entries.retain(|(d, _)| d != date);
+    entries.push((date.to_string(), guesses));
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+        .iter()
+        .map(|(d, g)| format!("{d},{g}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Daily streak/avg/best from history, anchored on today (or yesterday if today is not played yet).
+pub fn daily_session(history: &[(String, u32)], today: &str) -> Session {
+    let map: HashMap<&str, u32> = history.iter().map(|(d, g)| (d.as_str(), *g)).collect();
+    let mut day = if map.contains_key(today) {
+        today.to_string()
+    } else {
+        prev_date(today)
+    };
+    let mut session = Session::default();
+    while let Some(&guesses) = map.get(day.as_str()) {
+        if guesses == 0 {
+            break;
+        }
+        session.record(guesses, true);
+        day = prev_date(&day);
+    }
+    session
 }
 
 #[cfg(test)]
@@ -361,5 +505,112 @@ mod tests {
         assert_eq!(g.guesses().len(), 0);
         assert_eq!(g.input(), "");
         assert_eq!(g.status(), Status::Playing);
+    }
+
+    #[test]
+    fn hints_exclude_answer_guessed_and_disabled_letters() {
+        let mut g = Game::new("crate");
+        let candidates = g.hint_candidates();
+        for ch in "crate".chars() {
+            assert!(!candidates.contains(&ch));
+        }
+        assert_eq!(candidates[0], 'b');
+        assert_eq!(g.grant_hint(0.0), Some('b'));
+        assert!(g.is_disabled('b'));
+        assert_eq!(g.grant_hint(0.0), Some('d'));
+
+        // disabled letters cannot be typed
+        for c in "bbbbb".chars() {
+            g.type_letter(c);
+        }
+        assert_eq!(g.input(), "");
+
+        // a submitted guess removes its letters from the candidates too
+        g.type_letter('s');
+        g.type_letter('l');
+        g.type_letter('u');
+        g.type_letter('m');
+        g.type_letter('p');
+        assert_eq!(g.submit(), Ok(()));
+        let after = g.hint_candidates();
+        for ch in "slump".chars() {
+            assert!(!after.contains(&ch));
+        }
+        // roll 1.0 stays in range
+        assert!(g.grant_hint(1.0).is_some());
+        // no hints once the game is over
+        g.time_out();
+        assert_eq!(g.grant_hint(0.5), None);
+        assert_eq!(g.status(), Status::Lost);
+    }
+
+    #[test]
+    fn time_out_only_affects_running_games() {
+        let mut g = Game::new("crate");
+        assert!(g.time_out());
+        assert_eq!(g.status(), Status::Lost);
+        assert!(!g.time_out());
+        assert_eq!(g.submit(), Err(SubmitError::GameOver));
+
+        let mut g = Game::replay("crate", &["crate"]);
+        assert_eq!(g.status(), Status::Won);
+        assert!(!g.time_out());
+        assert_eq!(g.status(), Status::Won);
+    }
+
+    #[test]
+    fn replay_restores_guesses_and_ignores_invalid_ones() {
+        let g = Game::replay("crate", &["slump", "zzzzz", "brick"]);
+        assert_eq!(g.guesses().len(), 2);
+        assert_eq!(g.guesses()[0].0, "slump");
+        assert_eq!(g.guesses()[1].0, "brick");
+        assert_eq!(g.input(), "");
+        assert_eq!(g.status(), Status::Playing);
+
+        let g = Game::replay("crate", &["slump", "crate", "brick"]);
+        assert_eq!(g.status(), Status::Won);
+        assert_eq!(g.guesses().len(), 2);
+    }
+
+    #[test]
+    fn prev_date_handles_month_year_and_leap_boundaries() {
+        assert_eq!(prev_date("2026-12-30"), "2026-12-29");
+        assert_eq!(prev_date("2027-01-01"), "2026-12-31");
+        assert_eq!(prev_date("2024-03-01"), "2024-02-29");
+        assert_eq!(prev_date("2025-03-01"), "2025-02-28");
+        assert_eq!(prev_date("2026-01-01"), "2025-12-31");
+    }
+
+    #[test]
+    fn daily_history_upsert_and_streak() {
+        let mut raw = String::new();
+        raw = upsert_history(&raw, "2026-12-28", 4);
+        raw = upsert_history(&raw, "2026-12-29", 3);
+        raw = upsert_history(&raw, "2026-12-30", 2);
+        // replaying the same day replaces its entry
+        raw = upsert_history(&raw, "2026-12-30", 5);
+        assert_eq!(parse_history(&raw).len(), 3);
+
+        // today played: streak counts today and previous consecutive days
+        let hist = parse_history(&raw);
+        let s = daily_session(&hist, "2026-12-30");
+        assert_eq!((s.streak, s.best), (3, 3));
+        assert_eq!(s.average(), 4.0);
+
+        // today not played yet: streak still alive from yesterday
+        let s = daily_session(&hist, "2026-12-31");
+        assert_eq!(s.streak, 3);
+
+        // a loss breaks the streak
+        let raw = upsert_history(&raw, "2026-12-30", 0);
+        let s = daily_session(&parse_history(&raw), "2026-12-30");
+        assert_eq!(s.streak, 0);
+
+        // a missed day breaks the streak
+        let s = daily_session(&hist, "2027-01-02");
+        assert_eq!(s.streak, 0);
+
+        // corrupted lines are ignored
+        assert!(parse_history("garbage\n2026-12-30,x\n").is_empty());
     }
 }

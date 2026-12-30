@@ -4,29 +4,92 @@ use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{Document, Element, Event, HtmlElement, KeyboardEvent};
+use web_sys::{Document, Element, Event, HtmlElement, KeyboardEvent, Storage};
 
-use crate::game::{possible_count, Game, Mark, Session, Status, SubmitError};
+use crate::game::{
+    daily_session, parse_history, possible_count, upsert_history, Game, Mark, Session, Status,
+    SubmitError,
+};
 use crate::words;
 
 const ROWS: usize = 6;
 const MAX_COLS: usize = 7;
+const HINT_CYCLE: [u32; 4] = [1, 2, 3, 5];
+const LIMIT_CYCLE: [u32; 4] = [1, 2, 3, 5];
+const DAILY_GAME_KEY: &str = "wordle-daily-game-v1";
+const DAILY_HISTORY_KEY: &str = "wordle-daily-history-v1";
+const MEANING_URL: &str = "https://www.wordreference.com/enfr/";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayMode {
+    Endless,
+    Daily,
+    Timed,
+}
+
+impl PlayMode {
+    fn key(self) -> &'static str {
+        match self {
+            PlayMode::Endless => "endless",
+            PlayMode::Daily => "daily",
+            PlayMode::Timed => "timed",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        match s {
+            "endless" => Some(PlayMode::Endless),
+            "daily" => Some(PlayMode::Daily),
+            "timed" => Some(PlayMode::Timed),
+            _ => None,
+        }
+    }
+}
+
+fn bucket_key(mode: PlayMode, word_len: usize) -> String {
+    format!("{}-{word_len}", mode.key())
+}
 
 struct App {
     game: Game,
     word_len: usize,
+    mode: PlayMode,
     board: HtmlElement,
     tiles: Vec<HtmlElement>,
     rows: Vec<HtmlElement>,
     keys: HashMap<char, HtmlElement>,
-    mode_buttons: Vec<(usize, HtmlElement)>,
+    play_buttons: Vec<(PlayMode, HtmlElement)>,
+    len_buttons: Vec<(usize, HtmlElement)>,
+    len_group: HtmlElement,
     toast: HtmlElement,
+    end_actions: HtmlElement,
     new_game_btn: HtmlElement,
+    daily_done: HtmlElement,
+    meaning: HtmlElement,
     streak_el: HtmlElement,
     possible_btn: HtmlElement,
-    session: Session,
+    hints_btn: HtmlElement,
+    limit_btn: HtmlElement,
+    clock_el: HtmlElement,
+    buckets: HashMap<String, Session>,
+    hint_minutes: Option<u32>,
+    timed_minutes: u32,
+    daily_date: String,
+    daily_history_raw: String,
+    storage: Option<Storage>,
     possible_visible: bool,
+    round_start_ms: f64,
+    hints_given: u32,
     last_row: Option<usize>,
+}
+
+fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+fn today_string() -> String {
+    let d = js_sys::Date::new_0();
+    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
 fn div(document: &Document, class: &str) -> Result<HtmlElement, JsValue> {
@@ -54,15 +117,33 @@ fn mark_class(mark: Mark) -> &'static str {
 
 fn pick_answer(word_len: usize, previous: Option<&str>) -> &'static str {
     let list = words::answers(word_len);
-    loop {
+    for _ in 0..100 {
         let i = (js_sys::Math::random() * list.len() as f64) as usize;
         if Some(list[i]) != previous {
             return list[i];
         }
     }
+    list[0]
 }
 
 impl App {
+    fn storage_get(&self, key: &str) -> Option<String> {
+        self.storage.as_ref().and_then(|s| s.get_item(key).ok().flatten())
+    }
+
+    fn storage_set(&self, key: &str, value: &str) {
+        if let Some(s) = &self.storage {
+            let _ = s.set_item(key, value);
+        }
+    }
+
+    fn current_session(&self) -> Session {
+        match self.mode {
+            PlayMode::Daily => daily_session(&parse_history(&self.daily_history_raw), &self.daily_date),
+            _ => self.buckets.get(&bucket_key(self.mode, self.word_len)).cloned().unwrap_or_default(),
+        }
+    }
+
     fn press(&mut self, key: &str) {
         match key {
             "enter" => self.enter(),
@@ -82,14 +163,15 @@ impl App {
 
     fn enter(&mut self) {
         if self.game.status() != Status::Playing {
-            self.new_game();
+            if self.mode != PlayMode::Daily {
+                self.new_game();
+            }
             return;
         }
         match self.game.submit() {
             Ok(()) => {
-                let won = self.game.status() == Status::Won;
                 if self.game.status() != Status::Playing {
-                    self.session.record(self.game.guesses().len() as u32, won);
+                    self.record_outcome();
                 }
                 self.last_row = Some(self.game.guesses().len() - 1);
                 self.render();
@@ -99,7 +181,7 @@ impl App {
                         self.toast(&format!("The word was {}", self.game.answer().to_uppercase()), true)
                     }
                     Status::Playing => {
-                        self.toast.set_class_name("");
+                        self.toast.set_class_name("toast");
                         self.toast.set_text_content(Some(""));
                     }
                 }
@@ -116,35 +198,190 @@ impl App {
         }
     }
 
-    fn new_game(&mut self) {
-        let answer = pick_answer(self.word_len, Some(self.game.answer()));
-        self.game.new_game(answer);
+    /// Records a win, loss or timeout in the right stats bucket (and persists the daily result).
+    fn record_outcome(&mut self) {
+        let status = self.game.status();
+        if status == Status::Playing {
+            return;
+        }
+        let guesses = self.game.guesses().len() as u32;
+        let won = status == Status::Won;
+        match self.mode {
+            PlayMode::Daily => {
+                let joined: Vec<&str> = self.game.guesses().iter().map(|(g, _)| g.as_str()).collect();
+                self.storage_set(DAILY_GAME_KEY, &format!("{}|{}", self.daily_date, joined.join(",")));
+                let updated = upsert_history(&self.daily_history_raw, &self.daily_date, if won { guesses } else { 0 });
+                self.storage_set(DAILY_HISTORY_KEY, &updated);
+                self.daily_history_raw = updated;
+            }
+            _ => {
+                let key = bucket_key(self.mode, self.word_len);
+                self.buckets.entry(key).or_default().record(guesses.max(1), won);
+            }
+        }
+    }
+
+    fn start_game(&mut self, answer: &str) {
+        self.game = Game::new(answer);
         self.last_row = None;
-        self.toast.set_class_name("");
+        self.round_start_ms = now_ms();
+        self.hints_given = 0;
+        self.toast.set_class_name("toast");
         self.toast.set_text_content(Some(""));
         self.render();
     }
 
-    fn switch_mode(&mut self, word_len: usize) {
-        if word_len == self.word_len || !words::LENGTHS.contains(&word_len) {
+    fn new_game(&mut self) {
+        if self.mode == PlayMode::Daily {
             return;
         }
+        let previous = self.game.answer().to_owned();
+        let answer = pick_answer(self.word_len, Some(&previous));
+        self.start_game(answer);
+    }
+
+    fn load_daily_guesses(&self, date: &str) -> Vec<String> {
+        let Some(raw) = self.storage_get(DAILY_GAME_KEY) else {
+            return Vec::new();
+        };
+        let Some((saved_date, guesses)) = raw.split_once('|') else {
+            return Vec::new();
+        };
+        if saved_date != date {
+            return Vec::new();
+        }
+        guesses.split(',').filter(|g| !g.is_empty()).map(str::to_string).collect()
+    }
+
+    fn set_mode(&mut self, mode: PlayMode) {
+        if mode == self.mode {
+            return;
+        }
+        let old_mode = self.mode;
+        match mode {
+            PlayMode::Daily => {
+                self.mode = mode;
+                self.word_len = 5;
+                self.daily_date = today_string();
+                let answer = words::daily_answer(&self.daily_date);
+                let guesses = self.load_daily_guesses(&self.daily_date);
+                let refs: Vec<&str> = guesses.iter().map(String::as_str).collect();
+                self.game = Game::replay(answer, &refs);
+                self.last_row = None;
+                self.round_start_ms = now_ms();
+                self.hints_given = 0;
+                self.toast.set_class_name("toast");
+                self.toast.set_text_content(Some(""));
+                self.render();
+            }
+            _ => {
+                let previous = if old_mode != PlayMode::Daily && self.game.word_len() == self.word_len {
+                    Some(self.game.answer().to_owned())
+                } else {
+                    None
+                };
+                let answer = pick_answer(self.word_len, previous.as_deref());
+                self.mode = mode;
+                self.start_game(answer);
+                if mode == PlayMode::Timed {
+                    let msg = format!("{} min on the clock", self.timed_minutes);
+                    self.toast(&msg, false);
+                }
+            }
+        }
+    }
+
+    fn set_word_len(&mut self, word_len: usize) {
+        if self.mode == PlayMode::Daily || word_len == self.word_len || !words::LENGTHS.contains(&word_len) {
+            return;
+        }
+        let previous = self.game.answer().to_owned();
         self.word_len = word_len;
-        let answer = pick_answer(word_len, None);
-        self.game.new_game(answer);
-        self.last_row = None;
+        let answer = pick_answer(word_len, Some(&previous));
+        self.start_game(answer);
+    }
+
+    fn cycle_hints(&mut self) {
+        self.hint_minutes = match self.hint_minutes {
+            None => Some(HINT_CYCLE[0]),
+            Some(m) => HINT_CYCLE
+                .iter()
+                .position(|&x| x == m)
+                .and_then(|i| HINT_CYCLE.get(i + 1).copied()),
+        };
+        // Changing the interval reschedules hints from now without touching the game.
+        self.round_start_ms = now_ms();
+        self.hints_given = 0;
         self.render();
-        self.toast(&format!("{word_len}-letter words"), false);
+    }
+
+    fn cycle_limit(&mut self) {
+        self.timed_minutes = LIMIT_CYCLE
+            .iter()
+            .position(|&x| x == self.timed_minutes)
+            .and_then(|i| LIMIT_CYCLE.get(i + 1).copied())
+            .unwrap_or(LIMIT_CYCLE[0]);
+        self.start_game(pick_answer(self.word_len, None));
+        let msg = format!("Limit: {} min — new game", self.timed_minutes);
+        self.toast(&msg, false);
+    }
+
+    fn tick(&mut self) {
+        if self.mode != PlayMode::Timed {
+            self.hint_tick();
+        }
+        if self.mode != PlayMode::Timed || self.game.status() != Status::Playing {
+            return;
+        }
+        let elapsed = now_ms() - self.round_start_ms;
+        let total = self.timed_minutes as f64 * 60_000.0;
+        if elapsed >= total {
+            self.game.time_out();
+            self.record_outcome();
+            self.render();
+            self.toast(
+                &format!("Time's up! The word was {}", self.game.answer().to_uppercase()),
+                true,
+            );
+        } else {
+            self.update_clock(elapsed);
+        }
+    }
+
+    fn hint_tick(&mut self) {
+        let Some(minutes) = self.hint_minutes else { return };
+        if self.game.status() != Status::Playing {
+            return;
+        }
+        let elapsed = now_ms() - self.round_start_ms;
+        let due = (self.hints_given as f64 + 1.0) * minutes as f64 * 60_000.0;
+        if elapsed >= due {
+            self.hints_given += 1;
+            let roll = js_sys::Math::random();
+            if let Some(c) = self.game.grant_hint(roll) {
+                self.render();
+                let msg = format!("Hint: no {}", c.to_ascii_uppercase());
+                self.toast(&msg, false);
+            }
+        }
+    }
+
+    fn update_clock(&self, elapsed: f64) {
+        let total = self.timed_minutes as f64 * 60_000.0;
+        let remaining = (total - elapsed).max(0.0);
+        let secs = (remaining / 1000.0).ceil() as u32;
+        self.clock_el.set_text_content(Some(&format!("{:02}:{:02}", secs / 60, secs % 60)));
+        self.clock_el.set_class_name(if secs <= 10 { "pill clock urgent" } else { "pill clock" });
     }
 
     fn toast(&self, msg: &str, sticky: bool) {
         self.toast.set_text_content(Some(msg));
         if sticky {
-            self.toast.set_class_name("show sticky");
+            self.toast.set_class_name("toast show sticky");
         } else {
-            self.toast.set_class_name("");
+            self.toast.set_class_name("toast");
             let _ = self.toast.offset_width();
-            self.toast.set_class_name("show");
+            self.toast.set_class_name("toast show");
         }
     }
 
@@ -157,6 +394,7 @@ impl App {
 
     fn render(&mut self) {
         let word_len = self.game.word_len();
+        let over = self.game.status() != Status::Playing;
         let input: Vec<char> = self.game.input().chars().collect();
         let guesses: Vec<(String, Vec<Mark>)> = self.game.guesses().to_vec();
         let _ = self.board.set_attribute("style", &format!("--cols:{word_len}"));
@@ -199,6 +437,10 @@ impl App {
         }
 
         for (ch, key) in &self.keys {
+            if self.game.is_disabled(*ch) {
+                key.set_class_name("key hint");
+                continue;
+            }
             let mut best: Option<Mark> = None;
             for (guess, marks) in &guesses {
                 for (i, gc) in guess.chars().enumerate() {
@@ -218,30 +460,42 @@ impl App {
             key.set_class_name(&class);
         }
 
-        for (len, btn) in &self.mode_buttons {
-            let active = *len == word_len;
+        for (mode, btn) in &self.play_buttons {
+            let active = *mode == self.mode;
             btn.set_class_name(if active { "mode active" } else { "mode" });
             let _ = btn.set_attribute("aria-pressed", if active { "true" } else { "false" });
         }
-
-        self.new_game_btn.set_class_name(if self.game.status() == Status::Playing {
-            "new-game"
+        for (len, btn) in &self.len_buttons {
+            let active = *len == word_len && self.mode != PlayMode::Daily;
+            btn.set_class_name(if active { "mode active" } else { "mode" });
+            let _ = btn.set_attribute("aria-pressed", if active { "true" } else { "false" });
+        }
+        self.len_group.set_class_name(if self.mode == PlayMode::Daily {
+            "modes off"
         } else {
-            "new-game show"
+            "modes"
         });
+        self.len_group.set_attribute("aria-disabled", if self.mode == PlayMode::Daily { "true" } else { "false" }).ok();
 
-        let streak_label = if self.session.streak == 0 {
+        self.end_actions.set_class_name(if over { "end-actions show" } else { "end-actions" });
+        self.new_game_btn.set_hidden(self.mode == PlayMode::Daily);
+        self.daily_done.set_hidden(self.mode != PlayMode::Daily);
+        let _ = self.meaning.set_attribute("href", &format!("{MEANING_URL}{}", self.game.answer()));
+
+        let session = self.current_session();
+        let streak_label = if session.streak == 0 {
             String::from("Streak: 0")
         } else {
             format!(
                 "Streak: {} · Avg: {:.1} · Best: {}",
-                self.session.streak,
-                self.session.average(),
-                self.session.best
+                session.streak,
+                session.average(),
+                session.best
             )
         };
         self.streak_el.set_text_content(Some(&streak_label));
-        self.streak_el.set_class_name(if self.session.streak > 0 { "pill hot" } else { "pill" });
+        self.streak_el.set_class_name(if session.streak > 0 { "pill hot" } else { "pill" });
+
         let possible_label = if self.possible_visible {
             format!("Words left: {}", possible_count(self.game.guesses(), word_len))
         } else {
@@ -257,20 +511,58 @@ impl App {
             "aria-pressed",
             if self.possible_visible { "true" } else { "false" },
         );
+
+        self.hints_btn.set_hidden(self.mode == PlayMode::Timed);
+        let hints_label = match self.hint_minutes {
+            Some(m) => format!("Hint timer: {m}m"),
+            None => String::from("Hint timer: off"),
+        };
+        self.hints_btn.set_text_content(Some(&hints_label));
+        self.hints_btn.set_class_name(if self.hint_minutes.is_some() {
+            "pill toggle on"
+        } else {
+            "pill toggle"
+        });
+        let _ = self.hints_btn.set_attribute(
+            "aria-pressed",
+            if self.hint_minutes.is_some() { "true" } else { "false" },
+        );
+
+        let timed = self.mode == PlayMode::Timed;
+        self.limit_btn.set_hidden(!timed);
+        self.clock_el.set_hidden(!timed);
+        self.limit_btn.set_text_content(Some(&format!("Limit: {} min", self.timed_minutes)));
+        if timed {
+            let elapsed = (now_ms() - self.round_start_ms).max(0.0);
+            if self.game.status() == Status::Playing {
+                self.update_clock(elapsed);
+            } else {
+                self.clock_el.set_class_name("pill clock");
+            }
+        }
+
         self.last_row = None;
     }
 }
 
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
-    let document = web_sys::window().unwrap().document().unwrap();
+    let window = web_sys::window().unwrap();
+    let document = window.document().unwrap();
     let board: HtmlElement = document.get_element_by_id("board").unwrap().dyn_into()?;
     let keyboard = document.get_element_by_id("keyboard").unwrap();
-    let modes = document.get_element_by_id("modes").unwrap();
+    let play_group = document.get_element_by_id("modes-play").unwrap();
+    let len_group: HtmlElement = document.get_element_by_id("modes-len").unwrap().dyn_into()?;
     let toast: HtmlElement = document.get_element_by_id("toast").unwrap().dyn_into()?;
+    let end_actions: HtmlElement = document.get_element_by_id("end-actions").unwrap().dyn_into()?;
     let new_game_btn: HtmlElement = document.get_element_by_id("new-game").unwrap().dyn_into()?;
+    let daily_done: HtmlElement = document.get_element_by_id("daily-done").unwrap().dyn_into()?;
+    let meaning: HtmlElement = document.get_element_by_id("meaning").unwrap().dyn_into()?;
     let streak_el: HtmlElement = document.get_element_by_id("streak").unwrap().dyn_into()?;
     let possible_btn: HtmlElement = document.get_element_by_id("possible").unwrap().dyn_into()?;
+    let hints_btn: HtmlElement = document.get_element_by_id("hints").unwrap().dyn_into()?;
+    let limit_btn: HtmlElement = document.get_element_by_id("limit").unwrap().dyn_into()?;
+    let clock_el: HtmlElement = document.get_element_by_id("clock").unwrap().dyn_into()?;
 
     let mut tiles = Vec::with_capacity(ROWS * MAX_COLS);
     let mut rows = Vec::with_capacity(ROWS);
@@ -285,13 +577,15 @@ pub fn start() -> Result<(), JsValue> {
         rows.push(row);
     }
 
+    let mut play_buttons = Vec::new();
+    let mut len_buttons = Vec::new();
     let mode_nodes = document.get_elements_by_class_name("mode");
-    let mut mode_buttons = Vec::new();
     for i in 0..mode_nodes.length() {
         if let Some(el) = mode_nodes.item(i) {
-            if let Some(len) = el.get_attribute("data-len").and_then(|v| v.parse::<usize>().ok()) {
-                let btn: HtmlElement = el.dyn_into()?;
-                mode_buttons.push((len, btn));
+            if let Some(mode) = el.get_attribute("data-play").and_then(|v| PlayMode::from_key(&v)) {
+                play_buttons.push((mode, el.dyn_into::<HtmlElement>()?));
+            } else if let Some(len) = el.get_attribute("data-len").and_then(|v| v.parse::<usize>().ok()) {
+                len_buttons.push((len, el.dyn_into::<HtmlElement>()?));
             }
         }
     }
@@ -315,21 +609,43 @@ pub fn start() -> Result<(), JsValue> {
         keyboard.append_child(&row)?;
     }
 
+    let storage = window.local_storage().ok().flatten();
+    let daily_history_raw = storage
+        .as_ref()
+        .and_then(|s| s.get_item(DAILY_HISTORY_KEY).ok().flatten())
+        .unwrap_or_default();
+
     let word_len = 5;
     let app = Rc::new(RefCell::new(App {
         game: Game::new(pick_answer(word_len, None)),
         word_len,
+        mode: PlayMode::Endless,
         board,
         tiles,
         rows,
         keys,
-        mode_buttons,
+        play_buttons,
+        len_buttons,
+        len_group: len_group.clone(),
         toast,
+        end_actions,
         new_game_btn: new_game_btn.clone(),
+        daily_done,
+        meaning,
         streak_el,
         possible_btn: possible_btn.clone(),
-        session: Session::default(),
+        hints_btn: hints_btn.clone(),
+        limit_btn: limit_btn.clone(),
+        clock_el,
+        buckets: HashMap::new(),
+        hint_minutes: None,
+        timed_minutes: 2,
+        daily_date: today_string(),
+        daily_history_raw,
+        storage,
         possible_visible: false,
+        round_start_ms: now_ms(),
+        hints_given: 0,
         last_row: None,
     }));
     app.borrow_mut().render();
@@ -361,7 +677,6 @@ pub fn start() -> Result<(), JsValue> {
             }
         })
     };
-    let window = web_sys::window().unwrap();
     window.add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref())?;
     on_key.forget();
 
@@ -394,7 +709,10 @@ pub fn start() -> Result<(), JsValue> {
 
     let on_possible = {
         let app = app.clone();
-        Closure::<dyn FnMut(Event)>::new(move |_: Event| {
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            if let Some(btn) = e.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+                let _ = btn.blur();
+            }
             let mut app = app.borrow_mut();
             app.possible_visible = !app.possible_visible;
             app.render();
@@ -404,7 +722,51 @@ pub fn start() -> Result<(), JsValue> {
     possible_el.add_event_listener_with_callback("click", on_possible.as_ref().unchecked_ref())?;
     on_possible.forget();
 
-    let on_mode = {
+    let on_hints = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            if let Some(btn) = e.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+                let _ = btn.blur();
+            }
+            app.borrow_mut().cycle_hints();
+        })
+    };
+    let hints_el: &web_sys::EventTarget = hints_btn.as_ref();
+    hints_el.add_event_listener_with_callback("click", on_hints.as_ref().unchecked_ref())?;
+    on_hints.forget();
+
+    let on_limit = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            if let Some(btn) = e.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+                let _ = btn.blur();
+            }
+            app.borrow_mut().cycle_limit();
+        })
+    };
+    let limit_el: &web_sys::EventTarget = limit_btn.as_ref();
+    limit_el.add_event_listener_with_callback("click", on_limit.as_ref().unchecked_ref())?;
+    on_limit.forget();
+
+    let on_play = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            if let Some(mode) = target.get_attribute("data-play").and_then(|v| PlayMode::from_key(&v)) {
+                let mut app = app.borrow_mut();
+                app.set_mode(mode);
+                if let Some(btn) = target.dyn_into::<HtmlElement>().ok() {
+                    let _ = btn.blur();
+                }
+            }
+        })
+    };
+    play_group.add_event_listener_with_callback("click", on_play.as_ref().unchecked_ref())?;
+    on_play.forget();
+
+    let on_len = {
         let app = app.clone();
         Closure::<dyn FnMut(Event)>::new(move |e: Event| {
             let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
@@ -412,15 +774,24 @@ pub fn start() -> Result<(), JsValue> {
             };
             if let Some(len) = target.get_attribute("data-len").and_then(|v| v.parse::<usize>().ok()) {
                 let mut app = app.borrow_mut();
-                app.switch_mode(len);
+                app.set_word_len(len);
                 if let Some(btn) = target.dyn_into::<HtmlElement>().ok() {
                     let _ = btn.blur();
                 }
             }
         })
     };
-    modes.add_event_listener_with_callback("click", on_mode.as_ref().unchecked_ref())?;
-    on_mode.forget();
+    len_group.add_event_listener_with_callback("click", on_len.as_ref().unchecked_ref())?;
+    on_len.forget();
+
+    let on_tick = {
+        let app = app.clone();
+        Closure::<dyn FnMut()>::new(move || {
+            app.borrow_mut().tick();
+        })
+    };
+    window.set_interval_with_callback_and_timeout_and_arguments_0(on_tick.as_ref().unchecked_ref(), 250)?;
+    on_tick.forget();
 
     Ok(())
 }

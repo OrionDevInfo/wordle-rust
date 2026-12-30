@@ -17,6 +17,8 @@
 
 * { box-sizing: border-box; }
 
+[hidden] { display: none !important; }
+
 html, body {
   margin: 0;
   height: 100%;
@@ -31,11 +33,11 @@ html, body {
 button { font-family: inherit; }
 
 .header {
-  position: relative;
   height: var(--header);
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: center;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.85);
   backdrop-filter: blur(6px);
@@ -43,38 +45,42 @@ button { font-family: inherit; }
 
 .header h1 {
   margin: 0;
+  justify-self: center;
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 700;
-  font-size: min(30px, 7vw);
+  font-size: min(30px, 6vw);
   letter-spacing: 1px;
+  white-space: nowrap;
 }
 
 .modes {
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
   display: flex;
   gap: 2px;
   padding: 2px;
   border-radius: 999px;
   background: #e9ecef;
+  justify-self: start;
 }
 
+#modes-len { justify-self: end; }
+
 .mode {
-  width: 26px;
   height: 24px;
-  padding: 0;
+  padding: 0 7px;
   border: none;
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   cursor: pointer;
   touch-action: manipulation;
   transition: background 0.15s, color 0.15s;
+  white-space: nowrap;
 }
+
+#modes-len .mode { width: 24px; padding: 0; font-size: 12px; }
+.modes.off { opacity: 0.35; pointer-events: none; }
 
 .mode:hover { color: var(--text); }
 .mode.active {
@@ -117,6 +123,26 @@ button { font-family: inherit; }
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
 }
 
+.pill.clock {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.6px;
+  min-width: 54px;
+  justify-content: center;
+}
+
+.pill.clock.urgent {
+  border-color: #e7b1ab;
+  background: #fdecea;
+  color: #b3261e;
+}
+
+.pill.done {
+  height: 32px;
+  border-color: #a8cfa4;
+  background: #edf6ec;
+  color: var(--green-dark);
+}
+
 .pill.hot {
   border-color: #a8cfa4;
   background: #edf6ec;
@@ -138,7 +164,7 @@ button:focus-visible {
 
 .board {
   --cols: 5;
-  --tile: min(62px, calc((100vw - 40px) / var(--cols)), calc((100dvh - 320px) / 6));
+  --tile: min(62px, calc((100vw - 40px) / var(--cols)), calc((100dvh - 352px) / 6));
   display: grid;
   grid-template-rows: repeat(6, 1fr);
   gap: 5px;
@@ -179,9 +205,9 @@ button:focus-visible {
 
 .toast {
   position: fixed;
-  top: 84px;
+  top: 50%;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
   background: rgba(26, 26, 27, 0.94);
   color: #fff;
   padding: 10px 16px;
@@ -199,11 +225,20 @@ button:focus-visible {
 .toast.show { animation: toast 1.4s ease forwards; }
 .toast.show.sticky { animation: none; opacity: 1; }
 
-.new-game {
+.end-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 32px;
   visibility: hidden;
-  pointer-events: none;
-  height: 36px;
-  padding: 0 22px;
+}
+
+.end-actions.show { visibility: visible; }
+
+.new-game {
+  height: 32px;
+  padding: 0 20px;
   border: none;
   border-radius: 8px;
   background: linear-gradient(180deg, #74b56e 0%, var(--green) 100%);
@@ -216,7 +251,6 @@ button:focus-visible {
   transition: transform 0.1s, filter 0.15s;
 }
 
-.new-game.show { visibility: visible; pointer-events: auto; }
 .new-game:hover { filter: brightness(1.04); }
 .new-game:active { transform: translateY(1px); box-shadow: 0 1px 0 var(--green-dark); }
 
@@ -257,6 +291,32 @@ button:focus-visible {
 .key:active { transform: translateY(1px); box-shadow: none; }
 
 .key.wide { flex: 1.5 1 0; max-width: 66px; font-size: clamp(9px, 2.5vw, 12px); }
+.meaning {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid #cfe3cd;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--green-dark);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.meaning:hover { background: #edf6ec; border-color: #a8cfa4; }
+
+.key.hint {
+  background: #eef0f2;
+  color: #b6bcc2;
+  box-shadow: none;
+  text-decoration: line-through;
+  cursor: default;
+}
+
 .key.correct { background: var(--green); color: #fff; box-shadow: 0 1px 0 var(--green-dark); }
 .key.present { background: var(--yellow); color: #fff; box-shadow: 0 1px 0 #ab984a; }
 .key.absent { background: var(--gray); color: #fff; box-shadow: 0 1px 0 #5f6365; }
@@ -286,8 +346,12 @@ button:focus-visible {
 }
 
 @media (max-width: 380px) {
-  .status-bar { gap: 6px; }
-  .pill { height: 26px; padding: 0 9px; font-size: 11px; }
+  .status-bar { gap: 5px; padding: 0 6px; }
+  .pill { height: 25px; padding: 0 8px; font-size: 10.5px; }
+  .header { padding: 0 6px; }
+  .header h1 { font-size: 17px; }
+  .mode { padding: 0 5px; font-size: 10px; height: 22px; }
+  #modes-len .mode { width: 20px; font-size: 11px; }
 }
 
 @media (max-height: 700px) {
@@ -302,9 +366,34 @@ button:focus-visible {
   :root {
     --key-h: min(56px, calc((100dvh - 100px) / 3 - 4px));
   }
-  .header { height: 0; border: 0; background: none; backdrop-filter: none; overflow: visible; }
+  .header {
+    position: fixed;
+    top: 6px;
+    left: 8px;
+    right: 8px;
+    height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    backdrop-filter: none;
+    z-index: 20;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+  }
   .header h1 { display: none; }
-  .modes { position: fixed; top: 6px; right: 8px; z-index: 20; }
+  .status-bar {
+    position: fixed;
+    top: 4px;
+    left: 32%;
+    right: 18%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+    z-index: 19;
+  }
+  .status-bar::-webkit-scrollbar { display: none; }
   .board { --tile: min(62px, 9.5vw, calc((100dvh - 100px) / 6)); }
   .main {
     flex-direction: row;
@@ -315,9 +404,6 @@ button:focus-visible {
     gap: 3vw;
     padding: 4px 8px;
   }
-  .status-bar { position: fixed; top: 6px; left: 8px; margin: 0; flex-wrap: nowrap; }
-  .toast { top: 38px; }
-  .new-game { position: fixed; bottom: 6px; left: 50%; transform: translateX(-50%); }
-  .new-game:active { transform: translateX(-50%) translateY(1px); }
+  .end-actions { position: fixed; bottom: 6px; left: 50%; transform: translateX(-50%); margin: 0; }
   .keyboard { width: auto; flex: 0 1 min(320px, 45vw); padding: 0; }
 }

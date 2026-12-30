@@ -4,8 +4,14 @@ Infinite Wordle in Rust (WebAssembly). Same rules as the original NYT game —
 6 guesses, green/yellow/gray with correct duplicate-letter scoring — but
 endless: after each game, hit **New game** for a fresh word. Pick 5-, 6- or
 7-letter words from the selector in the header; toggle "Words left" to see how
-many answers fit your clues; the status bar tracks session win streak, average
-and best guesses.
+many answers fit your clues.
+
+Modes: **Endless** (with an optional hint timer that disables one unneeded,
+untried letter every 1/2/3/5 min), **Daily** (one 5-letter word per local day,
+same for every player, result saved for the day) and **Timed** (1/2/3/5-minute
+limit; running out loses). A WordReference EN→FR link appears after each game.
+Streaks, averages and bests are kept per length and mode (daily history is
+stored in the browser).
 
 Play: https://oriondevinfo.github.io/wordle-rust/
 

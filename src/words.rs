@@ -54,6 +54,17 @@ pub fn is_valid_guess(word: &str, word_len: usize) -> bool {
     }
 }
 
+/// The 5-letter daily answer for a local `YYYY-MM-DD` date; identical for every player.
+pub fn daily_answer(date: &str) -> &'static str {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in date.bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let list = answers(5);
+    list[(hash % list.len() as u64) as usize]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +102,16 @@ mod tests {
         assert!(is_valid_guess("crystal", 7));
         assert!(answers(4).is_empty());
         assert!(answers(8).is_empty());
+    }
+
+    #[test]
+    fn daily_answer_is_deterministic_and_varies() {
+        assert_eq!(daily_answer("2026-12-30"), daily_answer("2026-12-30"));
+        assert!(answers(5).contains(&daily_answer("2026-12-30")));
+        let mut distinct = std::collections::HashSet::new();
+        for day in 1..=28 {
+            distinct.insert(daily_answer(&format!("2026-02-{day:02}")));
+        }
+        assert!(distinct.len() > 20);
     }
 }
