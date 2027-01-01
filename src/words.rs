@@ -54,14 +54,17 @@ pub fn is_valid_guess(word: &str, word_len: usize) -> bool {
     }
 }
 
-/// The 5-letter daily answer for a local `YYYY-MM-DD` date; identical for every player.
-pub fn daily_answer(date: &str) -> &'static str {
+/// The daily answer of `word_len` letters for a local `YYYY-MM-DD` date; identical for every player.
+pub fn daily_answer(date: &str, word_len: usize) -> &'static str {
+    let list = answers(word_len);
+    if list.is_empty() {
+        return "";
+    }
     let mut hash: u64 = 0xcbf29ce484222325;
-    for b in date.bytes() {
+    for b in format!("{date}:{word_len}").bytes() {
         hash ^= b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    let list = answers(5);
     list[(hash % list.len() as u64) as usize]
 }
 
@@ -106,12 +109,19 @@ mod tests {
 
     #[test]
     fn daily_answer_is_deterministic_and_varies() {
-        assert_eq!(daily_answer("2026-12-30"), daily_answer("2026-12-30"));
-        assert!(answers(5).contains(&daily_answer("2026-12-30")));
-        let mut distinct = std::collections::HashSet::new();
-        for day in 1..=28 {
-            distinct.insert(daily_answer(&format!("2026-02-{day:02}")));
+        for &len in &LENGTHS {
+            assert_eq!(daily_answer("2026-12-30", len), daily_answer("2026-12-30", len));
+            let w = daily_answer("2026-12-30", len);
+            assert_eq!(w.len(), len);
+            assert!(answers(len).contains(&w));
+            let mut distinct = std::collections::HashSet::new();
+            for day in 1..=28 {
+                distinct.insert(daily_answer(&format!("2026-02-{day:02}"), len));
+            }
+            assert!(distinct.len() > 20);
         }
-        assert!(distinct.len() > 20);
+        // lengths are independent
+        assert_ne!(daily_answer("2026-12-30", 5), daily_answer("2026-12-30", 6));
+        assert!(daily_answer("2026-12-30", 4).is_empty());
     }
 }

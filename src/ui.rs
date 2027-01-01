@@ -16,8 +16,11 @@ const ROWS: usize = 6;
 const MAX_COLS: usize = 7;
 const HINT_CYCLE: [u32; 5] = [30, 60, 120, 180, 300]; // seconds
 const LIMIT_CYCLE: [u32; 4] = [1, 2, 3, 5];
-const DAILY_GAME_KEY: &str = "wordle-daily-game-v1";
-const DAILY_HISTORY_KEY: &str = "wordle-daily-history-v1";
+const DAILY_GAME_KEY_PREFIX: &str = "wordle-daily-game-v2-";
+const DAILY_HISTORY_KEY_PREFIX: &str = "wordle-daily-history-v2-";
+const LEGACY_DAILY_GAME_KEY: &str = "wordle-daily-game-v1";
+const LEGACY_DAILY_HISTORY_KEY: &str = "wordle-daily-history-v1";
+const THEME_KEY: &str = "wordle-theme-v1";
 const MEANING_URL: &str = "https://www.wordreference.com/enfr/";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,11 +74,15 @@ struct App {
     hints_btn: HtmlElement,
     limit_btn: HtmlElement,
     clock_el: HtmlElement,
+    hard_btn: HtmlElement,
+    theme_btn: HtmlElement,
     buckets: HashMap<String, Session>,
     hint_secs: Option<u32>,
     timed_minutes: u32,
+    hard_pref: bool,
+    dark: bool,
     daily_date: String,
-    daily_history_raw: String,
+    daily_histories: HashMap<usize, String>,
     storage: Option<Storage>,
     possible_visible: bool,
     round_start_ms: f64,
@@ -138,10 +145,46 @@ impl App {
         }
     }
 
+    fn daily_history(&self, word_len: usize) -> &str {
+        self.daily_histories.get(&word_len).map(String::as_str).unwrap_or("")
+    }
+
     fn current_session(&self) -> Session {
         match self.mode {
-            PlayMode::Daily => daily_session(&parse_history(&self.daily_history_raw), &self.daily_date),
+            PlayMode::Daily => daily_session(&parse_history(self.daily_history(self.word_len)), &self.daily_date),
             _ => self.buckets.get(&bucket_key(self.mode, self.word_len)).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn apply_theme(&self) {
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            if let Some(root) = document.document_element() {
+                let _ = root.set_class_name(if self.dark { "dark" } else { "" });
+            }
+        }
+        self.theme_btn.set_text_content(Some(if self.dark { "Dark: on" } else { "Dark: off" }));
+        self.theme_btn.set_class_name(if self.dark { "pill toggle on" } else { "pill toggle" });
+        let _ = self.theme_btn.set_attribute("aria-pressed", if self.dark { "true" } else { "false" });
+    }
+
+    fn toggle_theme(&mut self) {
+        self.dark = !self.dark;
+        self.storage_set(THEME_KEY, if self.dark { "dark" } else { "light" });
+        self.apply_theme();
+    }
+
+    /// Toggles hard mode for the current game, obeying the lock rules, and remembers the
+    /// preference for subsequent games.
+    fn toggle_hard(&mut self) {
+        let target = !self.game.is_hard();
+        if self.game.set_hard(target) {
+            self.hard_pref = target;
+            self.render();
+            self.toast(if target { "Hard mode on" } else { "Hard mode off" }, false);
+        } else if target {
+            self.toast("Hard mode can't be enabled: earlier guesses broke the rules", false);
+        } else {
+            self.toast("Hard mode is locked until this game ends", false);
         }
     }
 
@@ -154,8 +197,18 @@ impl App {
             }
             k if k.len() == 1 => {
                 if let Some(c) = k.chars().next() {
-                    self.game.type_letter(c);
-                    self.render();
+                    let c = c.to_ascii_lowercase();
+                    let had_room = self.game.input().len() < self.game.word_len();
+                    if self.game.type_letter(c) {
+                        self.render();
+                    } else if self.game.is_hard()
+                        && self.game.status() == Status::Playing
+                        && had_room
+                        && c.is_ascii_alphabetic()
+                        && !self.game.is_disabled(c)
+                    {
+                        self.toast("Hard mode: follow the clues", false);
+                    }
                 }
             }
             _ => {}
@@ -199,6 +252,10 @@ impl App {
                 self.shake();
                 self.toast("Not in word list", false);
             }
+            Err(SubmitError::HardMode) => {
+                self.shake();
+                self.toast("Hard mode: follow the clues", false);
+            }
             Err(SubmitError::GameOver) => {}
         }
     }
@@ -214,10 +271,16 @@ impl App {
         match self.mode {
             PlayMode::Daily => {
                 let joined: Vec<&str> = self.game.guesses().iter().map(|(g, _)| g.as_str()).collect();
-                self.storage_set(DAILY_GAME_KEY, &format!("{}|{}", self.daily_date, joined.join(",")));
-                let updated = upsert_history(&self.daily_history_raw, &self.daily_date, if won { guesses } else { 0 });
-                self.storage_set(DAILY_HISTORY_KEY, &updated);
-                self.daily_history_raw = updated;
+                let game_key = format!("{DAILY_GAME_KEY_PREFIX}{}", self.word_len);
+                self.storage_set(&game_key, &format!("{}|{}", self.daily_date, joined.join(",")));
+                let updated = upsert_history(
+                    self.daily_history(self.word_len),
+                    &self.daily_date,
+                    if won { guesses } else { 0 },
+                );
+                let hist_key = format!("{DAILY_HISTORY_KEY_PREFIX}{}", self.word_len);
+                self.storage_set(&hist_key, &updated);
+                self.daily_histories.insert(self.word_len, updated);
             }
             _ => {
                 let key = bucket_key(self.mode, self.word_len);
@@ -228,6 +291,9 @@ impl App {
 
     fn start_game(&mut self, answer: &str) {
         self.game = Game::new(answer);
+        if self.hard_pref {
+            self.game.set_hard(true);
+        }
         self.last_row = None;
         self.round_start_ms = now_ms();
         self.timed_started = false;
@@ -246,8 +312,11 @@ impl App {
         self.start_game(answer);
     }
 
-    fn load_daily_guesses(&self, date: &str) -> Vec<String> {
-        let Some(raw) = self.storage_get(DAILY_GAME_KEY) else {
+    fn load_daily_guesses(&self, date: &str, word_len: usize) -> Vec<String> {
+        let raw = self
+            .storage_get(&format!("{DAILY_GAME_KEY_PREFIX}{word_len}"))
+            .or_else(|| if word_len == 5 { self.storage_get(LEGACY_DAILY_GAME_KEY) } else { None });
+        let Some(raw) = raw else {
             return Vec::new();
         };
         let Some((saved_date, guesses)) = raw.split_once('|') else {
@@ -259,6 +328,25 @@ impl App {
         guesses.split(',').filter(|g| !g.is_empty()).map(str::to_string).collect()
     }
 
+    /// Loads (or starts) today's daily puzzle for the current word length.
+    fn enter_daily(&mut self) {
+        self.daily_date = today_string();
+        let answer = words::daily_answer(&self.daily_date, self.word_len);
+        let guesses = self.load_daily_guesses(&self.daily_date, self.word_len);
+        let refs: Vec<&str> = guesses.iter().map(String::as_str).collect();
+        self.game = Game::replay(answer, &refs);
+        if self.hard_pref {
+            self.game.set_hard(true);
+        }
+        self.last_row = None;
+        self.round_start_ms = now_ms();
+        self.timed_started = false;
+        self.hints_given = 0;
+        self.toast.set_class_name("toast");
+        self.toast.set_text_content(Some(""));
+        self.render();
+    }
+
     fn set_mode(&mut self, mode: PlayMode) {
         if mode == self.mode {
             return;
@@ -267,19 +355,7 @@ impl App {
         match mode {
             PlayMode::Daily => {
                 self.mode = mode;
-                self.word_len = 5;
-                self.daily_date = today_string();
-                let answer = words::daily_answer(&self.daily_date);
-                let guesses = self.load_daily_guesses(&self.daily_date);
-                let refs: Vec<&str> = guesses.iter().map(String::as_str).collect();
-                self.game = Game::replay(answer, &refs);
-                self.last_row = None;
-                self.round_start_ms = now_ms();
-                self.timed_started = false;
-                self.hints_given = 0;
-                self.toast.set_class_name("toast");
-                self.toast.set_text_content(Some(""));
-                self.render();
+                self.enter_daily();
             }
             _ => {
                 let previous = if old_mode != PlayMode::Daily && self.game.word_len() == self.word_len {
@@ -299,7 +375,12 @@ impl App {
     }
 
     fn set_word_len(&mut self, word_len: usize) {
-        if self.mode == PlayMode::Daily || word_len == self.word_len || !words::LENGTHS.contains(&word_len) {
+        if word_len == self.word_len || !words::LENGTHS.contains(&word_len) {
+            return;
+        }
+        if self.mode == PlayMode::Daily {
+            self.word_len = word_len;
+            self.enter_daily();
             return;
         }
         let previous = self.game.answer().to_owned();
@@ -473,16 +554,11 @@ impl App {
             let _ = btn.set_attribute("aria-pressed", if active { "true" } else { "false" });
         }
         for (len, btn) in &self.len_buttons {
-            let active = *len == word_len && self.mode != PlayMode::Daily;
+            let active = *len == word_len;
             btn.set_class_name(if active { "mode active" } else { "mode" });
             let _ = btn.set_attribute("aria-pressed", if active { "true" } else { "false" });
         }
-        self.len_group.set_class_name(if self.mode == PlayMode::Daily {
-            "modes off"
-        } else {
-            "modes"
-        });
-        self.len_group.set_attribute("aria-disabled", if self.mode == PlayMode::Daily { "true" } else { "false" }).ok();
+        self.len_group.set_class_name("modes");
 
         self.end_actions.set_class_name(if over { "end-actions show" } else { "end-actions" });
         self.new_game_btn.set_hidden(self.mode == PlayMode::Daily);
@@ -536,6 +612,21 @@ impl App {
             if self.hint_secs.is_some() { "true" } else { "false" },
         );
 
+        self.hard_btn.set_text_content(Some(if self.game.is_hard() {
+            "Hard mode: on"
+        } else {
+            "Hard mode: off"
+        }));
+        self.hard_btn.set_class_name(if self.game.is_hard() {
+            "pill toggle on"
+        } else {
+            "pill toggle"
+        });
+        let _ = self.hard_btn.set_attribute("aria-pressed", if self.game.is_hard() { "true" } else { "false" });
+        self.theme_btn.set_text_content(Some(if self.dark { "Dark: on" } else { "Dark: off" }));
+        self.theme_btn.set_class_name(if self.dark { "pill toggle on" } else { "pill toggle" });
+        let _ = self.theme_btn.set_attribute("aria-pressed", if self.dark { "true" } else { "false" });
+
         let timed = self.mode == PlayMode::Timed;
         self.limit_btn.set_hidden(!timed);
         self.clock_el.set_hidden(!timed);
@@ -571,6 +662,8 @@ pub fn start() -> Result<(), JsValue> {
     let hints_btn: HtmlElement = document.get_element_by_id("hints").unwrap().dyn_into()?;
     let limit_btn: HtmlElement = document.get_element_by_id("limit").unwrap().dyn_into()?;
     let clock_el: HtmlElement = document.get_element_by_id("clock").unwrap().dyn_into()?;
+    let hard_btn: HtmlElement = document.get_element_by_id("hard").unwrap().dyn_into()?;
+    let theme_btn: HtmlElement = document.get_element_by_id("theme").unwrap().dyn_into()?;
 
     let mut tiles = Vec::with_capacity(ROWS * MAX_COLS);
     let mut rows = Vec::with_capacity(ROWS);
@@ -618,10 +711,27 @@ pub fn start() -> Result<(), JsValue> {
     }
 
     let storage = window.local_storage().ok().flatten();
-    let daily_history_raw = storage
-        .as_ref()
-        .and_then(|s| s.get_item(DAILY_HISTORY_KEY).ok().flatten())
-        .unwrap_or_default();
+    let stored_get = |key: &str| -> Option<String> {
+        storage.as_ref().and_then(|s| s.get_item(key).ok().flatten())
+    };
+    let mut daily_histories = HashMap::new();
+    for &len in &words::LENGTHS {
+        let mut raw = stored_get(&format!("{DAILY_HISTORY_KEY_PREFIX}{len}"));
+        if raw.is_none() && len == 5 {
+            raw = stored_get(LEGACY_DAILY_HISTORY_KEY);
+        }
+        if let Some(raw) = raw {
+            daily_histories.insert(len, raw);
+        }
+    }
+    let dark = match stored_get(THEME_KEY).as_deref() {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => {
+            let hour = js_sys::Date::new_0().get_hours();
+            hour < 8 || hour >= 17
+        }
+    };
 
     let word_len = 5;
     let app = Rc::new(RefCell::new(App {
@@ -645,11 +755,15 @@ pub fn start() -> Result<(), JsValue> {
         hints_btn: hints_btn.clone(),
         limit_btn: limit_btn.clone(),
         clock_el,
+        hard_btn: hard_btn.clone(),
+        theme_btn: theme_btn.clone(),
         buckets: HashMap::new(),
         hint_secs: None,
         timed_minutes: 2,
+        hard_pref: false,
+        dark,
         daily_date: today_string(),
-        daily_history_raw,
+        daily_histories,
         storage,
         possible_visible: false,
         round_start_ms: now_ms(),
@@ -657,6 +771,7 @@ pub fn start() -> Result<(), JsValue> {
         hints_given: 0,
         last_row: None,
     }));
+    app.borrow_mut().apply_theme();
     app.borrow_mut().render();
 
     let on_key = {
@@ -792,6 +907,32 @@ pub fn start() -> Result<(), JsValue> {
     };
     len_group.add_event_listener_with_callback("click", on_len.as_ref().unchecked_ref())?;
     on_len.forget();
+
+    let on_hard = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            if let Some(btn) = e.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+                let _ = btn.blur();
+            }
+            app.borrow_mut().toggle_hard();
+        })
+    };
+    let hard_el: &web_sys::EventTarget = hard_btn.as_ref();
+    hard_el.add_event_listener_with_callback("click", on_hard.as_ref().unchecked_ref())?;
+    on_hard.forget();
+
+    let on_theme = {
+        let app = app.clone();
+        Closure::<dyn FnMut(Event)>::new(move |e: Event| {
+            if let Some(btn) = e.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+                let _ = btn.blur();
+            }
+            app.borrow_mut().toggle_theme();
+        })
+    };
+    let theme_el: &web_sys::EventTarget = theme_btn.as_ref();
+    theme_el.add_event_listener_with_callback("click", on_theme.as_ref().unchecked_ref())?;
+    on_theme.forget();
 
     let on_tick = {
         let app = app.clone();

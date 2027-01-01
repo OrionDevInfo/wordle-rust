@@ -21,6 +21,7 @@ pub enum SubmitError {
     NotEnough,
     NotAWord,
     GameOver,
+    HardMode,
 }
 
 pub fn evaluate(guess: &str, answer: &str) -> Vec<Mark> {
@@ -87,12 +88,99 @@ impl Session {
     }
 }
 
+/// Constraints derived from all guesses so far (hard mode).
+struct Clues {
+    fixed: Vec<Option<char>>,
+    min_count: [u8; 26],
+    max_count: [u8; 26],
+}
+
+fn clues_from(guesses: &[(String, Vec<Mark>)], len: usize) -> Clues {
+    let mut clues = Clues {
+        fixed: vec![None; len],
+        min_count: [0; 26],
+        max_count: [26; 26],
+    };
+    for (guess, marks) in guesses {
+        let mut revealed = [0u8; 26];
+        let mut gray = [false; 26];
+        for (i, ch) in guess.chars().enumerate() {
+            if i >= len || !ch.is_ascii_lowercase() {
+                continue;
+            }
+            let idx = (ch as u8 - b'a') as usize;
+            match marks.get(i) {
+                Some(Mark::Correct) => {
+                    clues.fixed[i] = Some(ch);
+                    revealed[idx] += 1;
+                }
+                Some(Mark::Present) => revealed[idx] += 1,
+                Some(Mark::Absent) => gray[idx] = true,
+                None => {}
+            }
+        }
+        for idx in 0..26 {
+            if revealed[idx] > 0 {
+                clues.min_count[idx] = clues.min_count[idx].max(revealed[idx]);
+            }
+            if gray[idx] {
+                clues.max_count[idx] = clues.max_count[idx].min(revealed[idx]);
+            }
+        }
+    }
+    clues
+}
+
+/// Whether `prefix` (possibly partial) still satisfies the clues and can be completed to a full guess.
+fn accepts(clues: &Clues, prefix: &str, len: usize) -> bool {
+    let chars: Vec<char> = prefix.chars().collect();
+    if chars.len() > len {
+        return false;
+    }
+    let mut count = [0u8; 26];
+    for (i, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_lowercase() {
+            return false;
+        }
+        let idx = (ch as u8 - b'a') as usize;
+        if let Some(fixed) = clues.fixed[i] {
+            if fixed != ch {
+                return false;
+            }
+        }
+        count[idx] += 1;
+        if count[idx] > clues.max_count[idx] {
+            return false;
+        }
+    }
+    // Untyped fixed slots will force their letters; the remaining free slots must be able
+    // to cover every still-missing required letter between them.
+    let mut forced = [0u8; 26];
+    let mut free = 0usize;
+    for pos in chars.len()..len {
+        match clues.fixed[pos] {
+            Some(f) => forced[(f as u8 - b'a') as usize] += 1,
+            None => free += 1,
+        }
+    }
+    let mut required_total = 0usize;
+    for idx in 0..26 {
+        let have = count[idx] + forced[idx];
+        if have > clues.max_count[idx] {
+            return false;
+        }
+        required_total += clues.min_count[idx].saturating_sub(have) as usize;
+    }
+    required_total <= free
+}
+
 pub struct Game {
     answer: String,
     guesses: Vec<(String, Vec<Mark>)>,
     input: String,
     status: Status,
     disabled: [bool; 26],
+    hard: bool,
 }
 
 impl Game {
@@ -103,6 +191,7 @@ impl Game {
             input: String::new(),
             status: Status::Playing,
             disabled: [false; 26],
+            hard: false,
         }
     }
 
@@ -126,15 +215,24 @@ impl Game {
         self.status
     }
 
-    pub fn type_letter(&mut self, c: char) {
+    /// Appends a letter if the game is running, the row is not full, the letter is not a
+    /// hint-disabled letter and hard-mode clues still allow it. Returns whether it was added.
+    pub fn type_letter(&mut self, c: char) -> bool {
         let c = c.to_ascii_lowercase();
-        if self.status == Status::Playing
-            && self.input.len() < self.word_len()
-            && c.is_ascii_lowercase()
-            && !self.is_disabled(c)
+        if self.status != Status::Playing
+            || self.input.len() >= self.word_len()
+            || !c.is_ascii_lowercase()
+            || self.is_disabled(c)
         {
-            self.input.push(c);
+            return false;
         }
+        let mut candidate = self.input.clone();
+        candidate.push(c);
+        if !self.hard_accepts_prefix(&candidate) {
+            return false;
+        }
+        self.input = candidate;
+        true
     }
 
     pub fn backspace(&mut self) {
@@ -150,6 +248,9 @@ impl Game {
         let len = self.word_len();
         if self.input.len() != len {
             return Err(SubmitError::NotEnough);
+        }
+        if self.hard && !accepts(&self.clues(), &self.input, len) {
+            return Err(SubmitError::HardMode);
         }
         if !words::is_valid_guess(&self.input, len) {
             return Err(SubmitError::NotAWord);
@@ -167,6 +268,42 @@ impl Game {
 
     pub fn new_game(&mut self, answer: impl Into<String>) {
         *self = Game::new(answer);
+    }
+
+    pub fn is_hard(&self) -> bool {
+        self.hard
+    }
+
+    fn clues(&self) -> Clues {
+        clues_from(&self.guesses, self.word_len())
+    }
+
+    /// Whether `prefix` (a partial guess) is compatible with hard-mode clues. Always true when off.
+    pub fn hard_accepts_prefix(&self, prefix: &str) -> bool {
+        !self.hard || accepts(&self.clues(), prefix, self.word_len())
+    }
+
+    /// Hard mode can be switched on if every guess so far already respected the clues.
+    /// Switching it off is only allowed once the game is over (or before its first guess).
+    pub fn can_set_hard(&self, on: bool) -> bool {
+        if self.status != Status::Playing {
+            return true;
+        }
+        if !on {
+            return self.guesses.is_empty();
+        }
+        let len = self.word_len();
+        (0..self.guesses.len()).all(|i| {
+            accepts(&clues_from(&self.guesses[..i], len), &self.guesses[i].0, len)
+        })
+    }
+
+    pub fn set_hard(&mut self, on: bool) -> bool {
+        if !self.can_set_hard(on) {
+            return false;
+        }
+        self.hard = on;
+        true
     }
 
     /// Ends a still-running game as a loss (clock ran out).
@@ -612,5 +749,115 @@ mod tests {
 
         // corrupted lines are ignored
         assert!(parse_history("garbage\n2026-12-30,x\n").is_empty());
+    }
+
+    #[test]
+    fn hard_mode_blocks_gray_letters_and_locks_toggle() {
+        let mut g = Game::new("crate");
+        assert!(g.set_hard(true));
+        // switching off is fine before the first guess
+        assert!(g.set_hard(false));
+        assert!(g.set_hard(true));
+        for c in "slump".chars() {
+            assert!(g.type_letter(c));
+        }
+        assert_eq!(g.submit(), Ok(()));
+        // s, p, u are gray: typing any of them is refused immediately
+        for c in ['s', 'p', 'u'] {
+            assert!(!g.type_letter(c));
+        }
+        assert_eq!(g.input(), "");
+        // backspace is unaffected and hard mode cannot be turned off mid-game
+        assert!(!g.set_hard(false));
+        assert!(g.is_hard());
+        // remaining valid letters still type fine
+        for c in "trace".chars() {
+            assert!(g.type_letter(c));
+        }
+        assert_eq!(g.submit(), Ok(()));
+        // "trace" vs "crate": t P, r C, a C, c P, e C
+        assert_eq!(
+            g.guesses()[1].1,
+            vec![Mark::Present, Mark::Correct, Mark::Correct, Mark::Present, Mark::Correct]
+        );
+    }
+
+    #[test]
+    fn hard_mode_enforces_greens_yellows_and_feasibility() {
+        let mut g = Game::new("crate");
+        assert!(g.set_hard(true));
+        for c in "trace".chars() {
+            assert!(g.type_letter(c));
+        }
+        assert_eq!(g.submit(), Ok(()));
+        // clues: _ r a _ e fixed; must include t and c in slots 0 and 3.
+        // A gray-free but wrong letter at slot 0 ('s') is refused because the rest could not fit.
+        assert!(!g.type_letter('s'));
+        // wrong letter at a fixed green slot is refused
+        assert!(g.type_letter('c'));
+        assert!(!g.type_letter('x')); // slot 1 is fixed to r
+        assert!(g.type_letter('r'));
+        assert!(g.type_letter('a'));
+        assert!(!g.type_letter('x')); // no room left for the required t
+        assert!(g.type_letter('t'));
+        assert!(g.type_letter('e'));
+        assert_eq!(g.input(), "crate");
+        assert_eq!(g.submit(), Ok(()));
+        assert_eq!(g.status(), Status::Won);
+        // game over: hard mode can be turned off for the next game
+        assert!(g.set_hard(false));
+        assert!(!g.is_hard());
+    }
+
+    #[test]
+    fn hard_mode_enable_midgame_requires_prior_respect() {
+        // respectful prior guesses: can enable mid-game
+        let mut g = Game::new("crate");
+        for c in "slump".chars() {
+            g.type_letter(c);
+        }
+        g.submit().unwrap();
+        for c in "trace".chars() {
+            g.type_letter(c);
+        }
+        g.submit().unwrap();
+        assert!(g.can_set_hard(true));
+        assert!(g.set_hard(true));
+
+        // disrespectful prior guesses: cannot enable hard mode mid-game
+        let mut g = Game::new("crate");
+        for c in "trace".chars() {
+            g.type_letter(c);
+        }
+        g.submit().unwrap();
+        for c in "slump".chars() {
+            g.type_letter(c);
+        }
+        g.submit().unwrap();
+        assert!(!g.can_set_hard(true));
+        assert!(!g.set_hard(true));
+        assert!(!g.is_hard());
+    }
+
+    #[test]
+    fn hard_mode_works_for_six_and_seven_letters() {
+        let mut g = Game::new("planet");
+        assert!(g.set_hard(true));
+        for c in "planer".chars() {
+            assert!(g.type_letter(c));
+        }
+        assert_eq!(g.submit(), Ok(()));
+        // planet vs planer: only the last letter is yellow ('t')
+        // reusing 'r' (gray) is refused; 't' must be included, no longer at slot 5
+        assert!(!g.type_letter('r'));
+        for c in "plan".chars() {
+            assert!(g.type_letter(c));
+        }
+        assert!(!g.type_letter('r')); // slot 4 is fixed to e (and r is gray)
+        assert!(g.type_letter('e'));
+        assert!(g.type_letter('t'));
+        assert_eq!(g.input(), "planet");
+        assert_eq!(g.submit(), Ok(()));
+        assert_eq!(g.status(), Status::Won);
     }
 }
