@@ -91,6 +91,8 @@ impl Session {
 /// Constraints derived from all guesses so far (hard mode).
 struct Clues {
     fixed: Vec<Option<char>>,
+    /// `not_at[pos][letter]` is true when a previous guess showed that letter is not at that position.
+    not_at: Vec<[bool; 26]>,
     min_count: [u8; 26],
     max_count: [u8; 26],
 }
@@ -98,6 +100,7 @@ struct Clues {
 fn clues_from(guesses: &[(String, Vec<Mark>)], len: usize) -> Clues {
     let mut clues = Clues {
         fixed: vec![None; len],
+        not_at: vec![[false; 26]; len],
         min_count: [0; 26],
         max_count: [26; 26],
     };
@@ -114,8 +117,14 @@ fn clues_from(guesses: &[(String, Vec<Mark>)], len: usize) -> Clues {
                     clues.fixed[i] = Some(ch);
                     revealed[idx] += 1;
                 }
-                Some(Mark::Present) => revealed[idx] += 1,
-                Some(Mark::Absent) => gray[idx] = true,
+                Some(Mark::Present) => {
+                    revealed[idx] += 1;
+                    clues.not_at[i][idx] = true;
+                }
+                Some(Mark::Absent) => {
+                    gray[idx] = true;
+                    clues.not_at[i][idx] = true;
+                }
                 None => {}
             }
         }
@@ -148,30 +157,70 @@ fn accepts(clues: &Clues, prefix: &str, len: usize) -> bool {
                 return false;
             }
         }
+        if clues.not_at[i][idx] {
+            return false;
+        }
         count[idx] += 1;
         if count[idx] > clues.max_count[idx] {
             return false;
         }
     }
     // Untyped fixed slots will force their letters; the remaining free slots must be able
-    // to cover every still-missing required letter between them.
+    // to host every still-missing required letter, respecting forbidden positions.
     let mut forced = [0u8; 26];
-    let mut free = 0usize;
+    let mut slots = Vec::new();
     for pos in chars.len()..len {
         match clues.fixed[pos] {
             Some(f) => forced[(f as u8 - b'a') as usize] += 1,
-            None => free += 1,
+            None => slots.push(pos),
         }
     }
-    let mut required_total = 0usize;
+    let mut needs = Vec::new();
     for idx in 0..26 {
         let have = count[idx] + forced[idx];
         if have > clues.max_count[idx] {
             return false;
         }
-        required_total += clues.min_count[idx].saturating_sub(have) as usize;
+        let needed = clues.min_count[idx].saturating_sub(have) as usize;
+        if have + needed as u8 > clues.max_count[idx] {
+            return false;
+        }
+        needs.extend(std::iter::repeat_n(idx, needed));
     }
-    required_total <= free
+    can_assign(&needs, &slots, &clues.not_at)
+}
+
+/// Bipartite matching: can each required letter go into a distinct free slot where it is allowed?
+fn can_assign(needs: &[usize], slots: &[usize], not_at: &[[bool; 26]]) -> bool {
+    fn place(
+        k: usize,
+        needs: &[usize],
+        slots: &[usize],
+        not_at: &[[bool; 26]],
+        assigned: &mut [Option<usize>],
+        seen: &mut [bool],
+    ) -> bool {
+        for (si, &pos) in slots.iter().enumerate() {
+            if seen[si] || not_at[pos][needs[k]] {
+                continue;
+            }
+            seen[si] = true;
+            let free = assigned[si].is_none();
+            if free || place(assigned[si].unwrap(), needs, slots, not_at, assigned, seen) {
+                assigned[si] = Some(k);
+                return true;
+            }
+        }
+        false
+    }
+    let mut assigned = vec![None; slots.len()];
+    for k in 0..needs.len() {
+        let mut seen = vec![false; slots.len()];
+        if !place(k, needs, slots, not_at, &mut assigned, &mut seen) {
+            return false;
+        }
+    }
+    true
 }
 
 pub struct Game {
@@ -859,5 +908,51 @@ mod tests {
         assert_eq!(g.input(), "planet");
         assert_eq!(g.submit(), Ok(()));
         assert_eq!(g.status(), Status::Won);
+    }
+
+    #[test]
+    fn hard_mode_forbids_yellow_letter_in_its_wrong_position() {
+        // AUDIO vs answer POINT: a/u/d gray, i yellow at slot 3, o yellow at slot 4.
+        let mut g = Game::new("point");
+        assert!(g.set_hard(true));
+        for c in "audio".chars() {
+            assert!(g.type_letter(c));
+        }
+        assert_eq!(g.submit(), Ok(()));
+        assert_eq!(
+            g.guesses()[0].1,
+            vec![Mark::Absent, Mark::Absent, Mark::Absent, Mark::Present, Mark::Present]
+        );
+        // SPLIT puts the yellow i back at slot 3: refused before i is typed.
+        for c in "spl".chars() {
+            assert!(g.type_letter(c));
+        }
+        assert!(!g.type_letter('i'));
+        assert_eq!(g.input(), "spl");
+        // the same letter is accepted elsewhere (e.g. slot 0) as long as a completion stays possible
+        let mut g2 = Game::new("point");
+        assert!(g2.set_hard(true));
+        for c in "audio".chars() {
+            g2.type_letter(c);
+        }
+        g2.submit().unwrap();
+        assert!(g2.type_letter('i'));
+        assert!(g2.type_letter('p'));
+        assert!(g2.type_letter('o'));
+        assert!(!g2.type_letter('i')); // slot 3 again
+        assert!(g2.type_letter('n'));
+        assert!(g2.type_letter('t'));
+        assert_eq!(g2.input(), "ipont");
+        // gray letters stay blocked too
+        let mut g3 = Game::new("point");
+        assert!(g3.set_hard(true));
+        for c in "audio".chars() {
+            g3.type_letter(c);
+        }
+        g3.submit().unwrap();
+        for c in "aud".chars() {
+            assert!(!g3.type_letter(c));
+        }
+        assert_eq!(g3.input(), "");
     }
 }
