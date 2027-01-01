@@ -65,7 +65,6 @@ struct App {
     len_buttons: Vec<(usize, HtmlElement)>,
     len_group: HtmlElement,
     toast: HtmlElement,
-    end_actions: HtmlElement,
     new_game_btn: HtmlElement,
     daily_done: HtmlElement,
     meaning: HtmlElement,
@@ -560,9 +559,9 @@ impl App {
         }
         self.len_group.set_class_name("modes");
 
-        self.end_actions.set_class_name(if over { "end-actions show" } else { "end-actions" });
-        self.new_game_btn.set_hidden(self.mode == PlayMode::Daily);
-        self.daily_done.set_hidden(self.mode != PlayMode::Daily);
+        self.new_game_btn.set_hidden(!over || self.mode == PlayMode::Daily);
+        self.daily_done.set_hidden(!over || self.mode != PlayMode::Daily);
+        self.meaning.set_hidden(!over);
         let _ = self.meaning.set_attribute("href", &format!("{MEANING_URL}{}", self.game.answer()));
 
         let session = self.current_session();
@@ -653,7 +652,6 @@ pub fn start() -> Result<(), JsValue> {
     let play_group = document.get_element_by_id("modes-play").unwrap();
     let len_group: HtmlElement = document.get_element_by_id("modes-len").unwrap().dyn_into()?;
     let toast: HtmlElement = document.get_element_by_id("toast").unwrap().dyn_into()?;
-    let end_actions: HtmlElement = document.get_element_by_id("end-actions").unwrap().dyn_into()?;
     let new_game_btn: HtmlElement = document.get_element_by_id("new-game").unwrap().dyn_into()?;
     let daily_done: HtmlElement = document.get_element_by_id("daily-done").unwrap().dyn_into()?;
     let meaning: HtmlElement = document.get_element_by_id("meaning").unwrap().dyn_into()?;
@@ -746,7 +744,6 @@ pub fn start() -> Result<(), JsValue> {
         len_buttons,
         len_group: len_group.clone(),
         toast,
-        end_actions,
         new_game_btn: new_game_btn.clone(),
         daily_done,
         meaning,
